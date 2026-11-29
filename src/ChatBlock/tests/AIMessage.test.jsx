@@ -321,4 +321,53 @@ describe('AIMessage', () => {
       expect(result[0].halloumiSource.kind).toBe('snippet');
     });
   });
+
+  describe('user actions while a new query streams', () => {
+    const previousAnswer = {
+      messageId: 1,
+      nodeId: 1,
+      message: 'Previous answer',
+      type: 'assistant',
+    };
+
+    const flush = async () => {
+      await act(async () => {});
+    };
+
+    const actionsOf = (component) =>
+      component.root.findAllByProps({ className: 'message-actions' });
+
+    it('keeps actions on answers already rendered while another one streams', async () => {
+      const component = renderComponent({
+        message: previousAnswer,
+        isLoading: true,
+        isLastMessage: false,
+      });
+      await flush();
+
+      expect(actionsOf(component).length).toBe(1);
+    });
+
+    it('hides actions on the answer that is still being generated', async () => {
+      const component = renderComponent({
+        message: previousAnswer,
+        isLoading: true,
+        isLastMessage: true,
+      });
+      await flush();
+
+      expect(actionsOf(component)).toHaveLength(0);
+    });
+
+    it('shows actions once streaming finished', async () => {
+      const component = renderComponent({
+        message: previousAnswer,
+        isLoading: false,
+        isLastMessage: true,
+      });
+      await flush();
+
+      expect(actionsOf(component).length).toBe(1);
+    });
+  });
 });

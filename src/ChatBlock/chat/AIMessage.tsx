@@ -245,6 +245,8 @@ export function AIMessage({
   const [verificationTriggered, setVerificationTriggered] = useState(false);
   const [isMessageVerified, setIsMessageVerified] = useState(false);
 
+  const isAnswerStreaming = Boolean(isLoading) && Boolean(isLastMessage);
+
   useScrollonStream({
     bottomRef: chatWindowEndRef,
     isStreaming: isLoading || !messageDisplayed || isFetchingRelatedQuestions,
@@ -595,7 +597,7 @@ export function AIMessage({
       )}
 
       {/* User actions toolbar (feedback, copy, share, download, new chat) */}
-      {!isLoading && (
+      {!isAnswerStreaming && (
         <UserActionsToolbar
           message={message}
           allMessages={allMessages}
@@ -607,7 +609,7 @@ export function AIMessage({
           feedbackReasons={feedbackReasons}
           enableMatomoTracking={enableMatomoTracking}
           persona={persona}
-          isLoading={isLoading}
+          isLoading={isAnswerStreaming}
         />
       )}
 

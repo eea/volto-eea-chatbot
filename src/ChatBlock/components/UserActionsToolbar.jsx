@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from 'react';
+import { useRef, useState, useEffect, useMemo } from 'react';
 import cx from 'classnames';
 import { useIntl, defineMessages, FormattedMessage } from 'react-intl';
 import { trackEvent } from '@eeacms/volto-matomo/utils';
@@ -112,12 +112,27 @@ const UserActionsToolbar = ({
     }
   };
 
-  const exportMessages =
-    Array.isArray(allMessages) && allMessages.length > 0
-      ? allMessages
-      : message
-        ? [message]
-        : [];
+  const exportMessages = useMemo(
+    () =>
+      Array.isArray(allMessages) && allMessages.length > 0
+        ? allMessages
+        : message
+          ? [message]
+          : [],
+    [allMessages, message],
+  );
+
+  const lastAnswer = useMemo(
+    () => exportMessages.filter((item) => item?.type === 'assistant').pop(),
+    [exportMessages],
+  );
+
+  const isSameMessage = (a, b) =>
+    a === b ||
+    (a?.nodeId != null && a.nodeId === b?.nodeId) ||
+    (a?.messageId != null && a.messageId === b?.messageId);
+
+  const isLastAnswer = !lastAnswer || isSameMessage(lastAnswer, message);
 
   return (
     <div className={cx('message-actions', className)}>
@@ -143,7 +158,7 @@ const UserActionsToolbar = ({
           {copied ? <SVGIcon name={CheckIcon} /> : <SVGIcon name={CopyIcon} />}
         </Button>
 
-        {enableShare && chatSessionId && (
+        {enableShare && chatSessionId && isLastAnswer && (
           <Button
             basic
             className="chat-action-btn chat-share-btn"
@@ -169,7 +184,7 @@ const UserActionsToolbar = ({
           </Button>
         )}
 
-        {enableDownload && exportMessages.length > 0 && (
+        {enableDownload && isLastAnswer && exportMessages.length > 0 && (
           <ChatExportDropdown
             messages={exportMessages}
             persona={persona}
@@ -190,7 +205,7 @@ const UserActionsToolbar = ({
         )}
       </div>
 
-      {onNewChat && (
+      {onNewChat && isLastAnswer && (
         <div className="message-actions-right">
           <Button
             onClick={() => {

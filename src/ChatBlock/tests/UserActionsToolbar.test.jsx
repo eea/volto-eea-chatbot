@@ -362,4 +362,122 @@ describe('UserActionsToolbar', () => {
       name: 'Message actions',
     });
   });
+
+  describe('conversation-level action placement', () => {
+    const conversation = [
+      { messageId: 1, nodeId: 1, type: 'user', message: 'Question one' },
+      { messageId: 2, nodeId: 2, type: 'assistant', message: 'Answer one' },
+      { messageId: 3, nodeId: 3, type: 'user', message: 'Question two' },
+      { messageId: 4, nodeId: 4, type: 'assistant', message: 'Answer two' },
+      { messageId: 5, nodeId: 5, type: 'user', message: 'Question three' },
+      { messageId: 6, nodeId: 6, type: 'assistant', message: 'Answer three' },
+    ];
+
+    const renderForMessage = (message) =>
+      renderWithRTL({
+        message,
+        allMessages: conversation,
+        chatSessionId: 'session-uuid-1234',
+        onNewChat: jest.fn(),
+        enableDownload: true,
+        enableShare: true,
+      });
+
+    const expectNoConversationActions = () => {
+      expect(
+        screen.queryByRole('button', { name: /start a new conversation/i }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /share conversation/i }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /export conversation/i }),
+      ).not.toBeInTheDocument();
+    };
+
+    const expectConversationActions = () => {
+      expect(
+        screen.getByRole('button', { name: /start a new conversation/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /share conversation/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /export conversation/i }),
+      ).toBeInTheDocument();
+    };
+
+    it('hides every conversation-level action on the first answer', () => {
+      renderForMessage(conversation[1]);
+      expectNoConversationActions();
+    });
+
+    it('hides every conversation-level action on middle answers', () => {
+      renderForMessage(conversation[3]);
+      expectNoConversationActions();
+    });
+
+    it('keeps copy and feedback on non-last answers', () => {
+      renderForMessage(conversation[3]);
+
+      expect(
+        screen.getByRole('button', { name: /^copy$/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /^like$/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /^dislike$/i }),
+      ).toBeInTheDocument();
+      expectNoConversationActions();
+    });
+
+    it('shows share, export and the new conversation button on the last answer', () => {
+      renderForMessage(conversation[5]);
+      expectConversationActions();
+    });
+
+    it('shows conversation actions when the answer is the only one', () => {
+      const singleTurn = [
+        { messageId: 1, nodeId: 1, type: 'user', message: 'Question' },
+        { messageId: 2, nodeId: 2, type: 'assistant', message: 'Answer' },
+      ];
+
+      renderWithRTL({
+        message: singleTurn[1],
+        allMessages: singleTurn,
+        chatSessionId: 'session-uuid-1234',
+        onNewChat: jest.fn(),
+        enableDownload: true,
+        enableShare: true,
+      });
+
+      expectConversationActions();
+    });
+
+    it('matches the last answer by identity when the message object is cloned', () => {
+      const allMessages = [
+        { messageId: 1, nodeId: 1, type: 'user', message: 'Question' },
+        { messageId: 2, nodeId: 2, type: 'assistant', message: 'Answer one' },
+        { messageId: 3, nodeId: 3, type: 'user', message: 'Follow up' },
+        {
+          messageId: null,
+          nodeId: 4,
+          type: 'assistant',
+          message: 'Answer two',
+        },
+      ];
+
+      renderWithRTL({
+        message: { ...allMessages[3] },
+        allMessages,
+        chatSessionId: 'session-uuid-1234',
+        onNewChat: jest.fn(),
+        enableDownload: true,
+        enableShare: true,
+      });
+
+      expectConversationActions();
+    });
+  });
 });

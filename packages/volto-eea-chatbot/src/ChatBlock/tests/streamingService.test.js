@@ -1,4 +1,7 @@
-import { TextEncoder, TextDecoder } from 'util';
+// `node:util` explicitly: bare 'util' resolves to a browser shim in the vitest
+// jsdom environment whose TextDecoder is undefined, which would clobber the
+// working global and make `new TextDecoder()` throw in streamingService.
+import { TextEncoder, TextDecoder } from 'node:util';
 
 import {
   processRawChunkString,

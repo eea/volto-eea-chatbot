@@ -1278,6 +1278,34 @@ describe('ChatWindow', () => {
     });
   });
 
+  it('tells the reader when earlier messages could not be included', async () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      loadChatSession: vi.fn(),
+    });
+
+    getSharedChatSession.mockResolvedValueOnce({
+      chat_session_id: 'shared-uuid-1',
+      persona_id: 25,
+      partial: true,
+      messages: [{ message_id: 1, message: 'Shared answer' }],
+    });
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared answer' },
+    ]);
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-1"
+      />,
+    );
+
+    expect(
+      await screen.findByText(/Some earlier messages could not be included/i),
+    ).toBeInTheDocument();
+  });
+
   it('adopts the persona recorded on a shared conversation when it loads', async () => {
     const onAdoptAssistant = vi.fn();
     useChatController.mockReturnValue({

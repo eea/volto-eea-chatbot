@@ -30,6 +30,8 @@ export interface SharedChatSessionResponse {
   persona_id?: number | null;
   persona_name?: string | null;
   messages: RawChatMessageDetail[];
+  /** Set by the middleware when an ancestor could not be stitched in. */
+  partial?: boolean;
 }
 
 /**
@@ -186,11 +188,16 @@ export function getShareableLink(
 /**
  * Promotes a chat session to 'public' in Onyx via the backend middleware share endpoint.
  */
+export interface ShareResult {
+  ok: boolean;
+  partial: boolean;
+}
+
 export async function shareChatSession(
   chatSessionId: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<boolean> {
-  if (!chatSessionId) return false;
+): Promise<ShareResult> {
+  if (!chatSessionId) return { ok: false, partial: false };
   try {
     const url = `/_da/chat/share-chat-session/${encodeURIComponent(chatSessionId)}`;
     const response = await fetchImpl(url, {
@@ -199,11 +206,26 @@ export async function shareChatSession(
         'Content-Type': 'application/json',
       },
     });
-    return response.ok;
+
+    if (!response.ok) {
+      return { ok: false, partial: false };
+    }
+
+    // The endpoint publishes the whole chain, so `partial` tells the visitor
+    // that an ancestor could not be included in the link it just produced.
+    let partial = false;
+    try {
+      const payload = await response.json();
+      partial = Boolean(payload?.partial);
+    } catch {
+      partial = false;
+    }
+
+    return { ok: true, partial };
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error('Failed to share chat session:', err);
-    return false;
+    return { ok: false, partial: false };
   }
 }
 

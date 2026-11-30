@@ -59,10 +59,18 @@ const UserActionsToolbar = ({
   const [isCopiedShareLink, setIsCopiedShareLink] = useState(false);
   const [isShared, setIsShared] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
+  const [sharePartial, setSharePartial] = useState(false);
   const shareTimeoutRef = useRef(null);
   const trackingEnabled = useRef(enableMatomoTracking);
   trackingEnabled.current = enableMatomoTracking;
   const intl = useIntl();
+
+  useEffect(() => {
+    // This toolbar is reused as messages arrive and sessions change; a share
+    // performed for one conversation must not describe another.
+    setSharePartial(false);
+    setIsShared(false);
+  }, [chatSessionId]);
 
   useEffect(() => {
     return () => {
@@ -78,12 +86,13 @@ const UserActionsToolbar = ({
     if (!isShared) {
       setIsSharing(true);
       try {
-        const sharedOk = await shareChatSession(chatSessionId);
-        if (!sharedOk) {
+        const result = await shareChatSession(chatSessionId);
+        if (!result.ok) {
           setIsSharing(false);
           return;
         }
         setIsShared(true);
+        setSharePartial(result.partial);
       } catch {
         setIsSharing(false);
         return;
@@ -192,6 +201,15 @@ const UserActionsToolbar = ({
             hideWhenEmpty={false}
             enableMatomoTracking={enableMatomoTracking}
           />
+        )}
+
+        {isLastAnswer && sharePartial && (
+          <span className="share-partial-notice" role="status">
+            <FormattedMessage
+              id="Some earlier messages could not be included in the shared link"
+              defaultMessage="Some earlier messages could not be included in the shared link"
+            />
+          </span>
         )}
 
         {enableFeedback && (

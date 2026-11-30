@@ -216,6 +216,7 @@ function ChatWindow({
     Boolean(initialChatSessionId),
   );
   const [sharedSessionError, setSharedSessionError] = useState(false);
+  const [sharedPartial, setSharedPartial] = useState(false);
 
   const history = useHistory();
   const intl = useIntl();
@@ -233,6 +234,7 @@ function ChatWindow({
     if (!initialChatSessionId) {
       setSharedSessionLoading(false);
       setSharedSessionError(false);
+      setSharedPartial(false);
       if (!hasInitialQuery) {
         urlStatePendingRef.current = false;
         if (previousSessionIdRef.current) {
@@ -247,6 +249,7 @@ function ChatWindow({
     if (messages.length === 0) {
       setSharedSessionLoading(true);
       setSharedSessionError(false);
+      setSharedPartial(false);
       setShowLandingPage(false);
 
       getSharedChatSession(initialChatSessionId)
@@ -255,6 +258,7 @@ function ChatWindow({
           urlStatePendingRef.current = false;
           const deserialized = deserializeChatSession(detail);
           loadChatSession(initialChatSessionId, deserialized);
+          setSharedPartial(Boolean(detail?.partial));
           // The conversation belongs to whoever actually answered it, whatever
           // the URL asked for.
           onAdoptAssistant?.(detail?.persona_id);
@@ -267,6 +271,7 @@ function ChatWindow({
           // eslint-disable-next-line no-console
           console.error('Failed to load shared conversation:', err);
           setSharedSessionError(true);
+          setSharedPartial(false);
           setSharedSessionLoading(false);
         });
     }
@@ -313,6 +318,7 @@ function ChatWindow({
     clearChat();
     setIsSharedView(false);
     setSharedSessionError(false);
+    setSharedPartial(false);
     setShowLandingPage(true);
     if (
       typeof window !== 'undefined' &&
@@ -626,6 +632,19 @@ function ChatWindow({
         {/* @ts-ignore */}
         {sharedSessionLoading || sharedSessionError ? null : (
           <>
+            {isSharedView && sharedPartial && (
+              <div
+                className="shared-chat-notice shared-partial-notice"
+                role="status"
+              >
+                <span className="shared-chat-notice-text">
+                  <FormattedMessage
+                    id="Some earlier messages could not be included"
+                    defaultMessage="Some earlier messages could not be included"
+                  />
+                </span>
+              </div>
+            )}
             {isSharedView && (
               <div className="shared-chat-notice">
                 <span className="shared-chat-notice-text">

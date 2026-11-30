@@ -94,6 +94,7 @@ function resolvePackageRoot(packageName) {
 const addonPackage = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'),
 );
+const [addonScope, addonName] = addonPackage.name.split('/');
 const aliases = {
   ...(baseConfig.resolve?.alias ?? {}),
   '@plone/volto': path.join(voltoRoot, 'src'),
@@ -141,6 +142,9 @@ if (fs.existsSync(pnpmStore)) {
       );
       if (!fs.existsSync(scopeRoot)) continue;
       for (const packageDirectory of fs.readdirSync(scopeRoot)) {
+        // A published copy of this add-on can be pulled in transitively by
+        // another add-on; aliasing it would swap the sources under test.
+        if (scope === addonScope && packageDirectory === addonName) continue;
         addSourceAlias(path.join(scopeRoot, packageDirectory));
       }
     }

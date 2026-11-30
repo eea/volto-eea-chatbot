@@ -7,7 +7,15 @@ import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useDeepCompareMemoize } from './useDeepCompareMemoize';
 import { useChatStreaming } from './useChatStreaming';
 import { createChatSession } from '@eeacms/volto-eea-chatbot/ChatBlock/services/streamingService';
-import { PacketType } from '@eeacms/volto-eea-chatbot/ChatBlock/types/streamingModels';
+import {
+  getConfiguredContextBudget,
+  resolveContextBudgetChars,
+} from '@eeacms/volto-eea-chatbot/ChatBlock/services/contextBudget';
+import { buildPriorTranscript } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/priorTranscript';
+import {
+  PacketType,
+  type Packet,
+} from '@eeacms/volto-eea-chatbot/ChatBlock/types/streamingModels';
 import { ResearchType } from '@eeacms/volto-eea-chatbot/ChatBlock/types/interfaces';
 
 interface UseChatControllerProps {
@@ -19,6 +27,7 @@ interface UseChatControllerProps {
   onyxVersion?: '2' | '3';
   defaultEnabledToolIds?: (number | string)[];
   allowedToolIds?: (number | string)[];
+  contextBudgetChars?: number | string;
 }
 
 interface RelatedQuestion {
@@ -68,6 +77,7 @@ export function useChatController({
   onyxVersion = '3',
   defaultEnabledToolIds,
   allowedToolIds,
+  contextBudgetChars,
 }: UseChatControllerProps) {
   const memoizedAllowedToolIds = useDeepCompareMemoize(allowedToolIds);
   const memoizedDefaultEnabledToolIds = useDeepCompareMemoize(
@@ -209,6 +219,7 @@ export function useChatController({
   const [isFetchingRelatedQuestions, setIsFetchingRelatedQuestions] =
     useState(false);
   const [isCancelled, setIsCancelled] = useState(false);
+  const [contextTruncated, setContextTruncated] = useState(false);
 
   const messagesRef = useRef(messages);
   const nodeIdCounter = useRef(1);
@@ -305,15 +316,63 @@ export function useChatController({
       const messageText = message?.trim();
       if (!messageText || isStreaming || chatSessionLoading) return;
 
+      const priorMessages = messages;
+      let sessionId = chatSessionId;
+      let additionalContext: string | null = null;
+      let parentNodeId: number | null = null;
+      let parentMessageId: number | null = null;
+
+      if (!sharedParentSessionId && sessionId) {
+        // Retain inherited parent context across subsequent turns
+        additionalContext = inheritedContextRef.current;
+
+        // For new messages on active session, set parent to the last assistant message
+        const lastMessage = priorMessages
+          .filter((m) => m.type === 'assistant')
+          .pop();
+
+        const lastPacket =
+          lastMessage?.packets?.[lastMessage.packets.length - 1];
+
+        if (lastMessage && lastPacket?.obj?.type !== PacketType.ERROR) {
+          parentNodeId = lastMessage.nodeId;
+          // Only send parentMessageId if this assistant message belongs to the current session
+          if (
+            !inheritedContextRef.current ||
+            forkedSessionMessageIdsRef.current.has(lastMessage.nodeId)
+          ) {
+            parentMessageId = lastMessage.messageId || null;
+          } else {
+            parentMessageId = null;
+          }
+        }
+      }
+
+      // Append user message and set loading before any await
+      const userNodeId = nodeIdCounter.current++;
+      forkedSessionMessageIdsRef.current.add(userNodeId);
+      const userMessage: Message = {
+        messageId: Date.now(),
+        nodeId: userNodeId,
+        message: messageText,
+        type: 'user',
+        parentNodeId,
+        packets: [],
+        time_sent: new Date().toISOString(),
+        files: [],
+        toolCall: null,
+        researchType: isDeepResearchEnabled
+          ? ResearchType.Deep
+          : ResearchType.Fast,
+      };
+
+      setMessages((prev) => [...prev, userMessage]);
+      setChatSessionLoading(true);
+
       try {
         // Create session if needed or fork from shared parent session
-        let sessionId = chatSessionId;
-        let additionalContext: string | null = null;
-        let parentNodeId: number | null = null;
-        let parentMessageId: number | null = null;
-
         if (sharedParentSessionId) {
-          setChatSessionLoading(true);
+          setContextTruncated(false);
           const parentId = sharedParentSessionId;
           const preview =
             messageText.slice(0, 40).trim() || 'Continued conversation';
@@ -322,65 +381,22 @@ export function useChatController({
           setChatSessionId(sessionId);
           setSharedParentSessionId(null);
 
-          const priorTranscript = messages
-            .filter((m) => m.type === 'user' || m.type === 'assistant')
-            .map(
-              (m) =>
-                `${m.type === 'user' ? 'User' : 'Assistant'}: ${m.message}`,
-            )
-            .join('\n\n');
+          const effectiveBudgetChars = resolveContextBudgetChars(
+            contextBudgetChars,
+            getConfiguredContextBudget(),
+          );
+          const { text: priorTranscript, truncated } = buildPriorTranscript(
+            priorMessages,
+            effectiveBudgetChars,
+          );
           inheritedContextRef.current = priorTranscript || null;
+          setContextTruncated(truncated);
           additionalContext = inheritedContextRef.current;
           parentMessageId = null;
         } else if (!sessionId) {
-          setChatSessionLoading(true);
           sessionId = await createChatSession(personaId, 'Chat session');
           setChatSessionId(sessionId);
-        } else {
-          // Retain inherited parent context across subsequent turns
-          additionalContext = inheritedContextRef.current;
-
-          // For new messages on active session, set parent to the last assistant message
-          const lastMessage = messages
-            .filter((m) => m.type === 'assistant')
-            .pop();
-
-          const lastPacket =
-            lastMessage?.packets?.[lastMessage.packets.length - 1];
-
-          if (lastMessage && lastPacket?.obj?.type !== PacketType.ERROR) {
-            parentNodeId = lastMessage.nodeId;
-            // Only send parentMessageId if this assistant message belongs to the current session
-            if (
-              !inheritedContextRef.current ||
-              forkedSessionMessageIdsRef.current.has(lastMessage.nodeId)
-            ) {
-              parentMessageId = lastMessage.messageId || null;
-            } else {
-              parentMessageId = null;
-            }
-          }
         }
-
-        // Add user message
-        const userNodeId = nodeIdCounter.current++;
-        forkedSessionMessageIdsRef.current.add(userNodeId);
-        const userMessage: Message = {
-          messageId: Date.now(),
-          nodeId: userNodeId,
-          message: messageText,
-          type: 'user',
-          parentNodeId,
-          packets: [],
-          time_sent: new Date().toISOString(),
-          files: [],
-          toolCall: null,
-          researchType: isDeepResearchEnabled
-            ? ResearchType.Deep
-            : ResearchType.Fast,
-        };
-
-        setMessages((prev) => [...prev, userMessage]);
 
         const effectiveToolIds =
           customToolIds !== undefined ? customToolIds : selectedToolIds;
@@ -409,6 +425,20 @@ export function useChatController({
         );
       } catch (error) {
         console.error('Failed to submit message:', error);
+        const errorPacket: Packet = {
+          ind: -1,
+          obj: {
+            type: PacketType.ERROR,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        };
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.nodeId === userNodeId
+              ? { ...msg, packets: [...msg.packets, errorPacket] }
+              : msg,
+          ),
+        );
       } finally {
         setChatSessionLoading(false);
       }
@@ -426,6 +456,7 @@ export function useChatController({
       selectedToolIds,
       forcedToolId,
       onyxVersion,
+      contextBudgetChars,
     ],
   );
 
@@ -489,6 +520,7 @@ export function useChatController({
     setMessages([]);
     setChatSessionId(null);
     setSharedParentSessionId(null);
+    setContextTruncated(false);
     inheritedContextRef.current = null;
     forkedSessionMessageIdsRef.current.clear();
     nodeIdCounter.current = 1;
@@ -498,6 +530,7 @@ export function useChatController({
   const resetChatSessionId = useCallback(() => {
     setChatSessionId(null);
     setSharedParentSessionId(null);
+    setContextTruncated(false);
     inheritedContextRef.current = null;
     forkedSessionMessageIdsRef.current.clear();
   }, []);
@@ -514,6 +547,7 @@ export function useChatController({
       } else {
         setSharedParentSessionId(null);
       }
+      setContextTruncated(false);
       inheritedContextRef.current = null;
       forkedSessionMessageIdsRef.current.clear();
       setMessages(loadedMessages);
@@ -556,5 +590,6 @@ export function useChatController({
     availableTools,
     searchToolId,
     sharedParentSessionId,
+    contextTruncated,
   };
 }

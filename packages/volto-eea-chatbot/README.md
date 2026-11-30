@@ -238,6 +238,13 @@ This document lists the environment variables used in the Volto Chatbot project.
 - `ONYX_API_KEY`
   The API key for authenticating with the Onyx service. This is the recommended authentication method.
 
+- `RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS`
+  Maximum number of characters of earlier conversation carried into a new chat
+  session when a visitor continues a shared conversation or switches assistant.
+  Inlined into the client bundle at build time, so changing it needs a rebuild.
+  Can be overridden per block with the "Context carry-over limit" field.
+  Default: `150000`.
+
 - `VITEST_USE_SETUP`
   Used in Jest configuration. When set to 'ON', it enables a specific Jest setup.
 

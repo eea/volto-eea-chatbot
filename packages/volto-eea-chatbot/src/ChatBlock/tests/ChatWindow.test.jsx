@@ -58,6 +58,7 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/hooks', () => ({
     availableTools: [],
     toggleTool: vi.fn(),
     enableTool: vi.fn(),
+    contextTruncated: false,
   })),
 }));
 
@@ -115,6 +116,7 @@ const emptyChatController = () => ({
   availableTools: [],
   toggleTool: vi.fn(),
   enableTool: vi.fn(),
+  contextTruncated: false,
 });
 
 vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/components/EmptyState', () => ({
@@ -1062,5 +1064,59 @@ describe('ChatWindow', () => {
       name: /start a new conversation/i,
     });
     expect(newConvBtn).toBeInTheDocument();
+  });
+
+  it('renders context truncated notice only when contextTruncated is true', () => {
+    const sampleMessages = [
+      {
+        messageId: 1,
+        nodeId: 1,
+        type: 'user',
+        message: 'Hello',
+        packets: [],
+      },
+    ];
+
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      messages: sampleMessages,
+      contextTruncated: false,
+    });
+
+    const { rerender } = render(<ChatWindowWrapped persona={mockPersona} />);
+    expect(
+      screen.queryByText(/some earlier messages could not be carried over/i),
+    ).not.toBeInTheDocument();
+
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      messages: sampleMessages,
+      contextTruncated: true,
+    });
+
+    rerender(<ChatWindowWrapped persona={mockPersona} />);
+    const notice = screen.getByText(
+      /some earlier messages could not be carried over/i,
+    );
+    expect(notice).toBeInTheDocument();
+    expect(notice.closest('.context-truncated-notice')).toBeInTheDocument();
+  });
+
+  it('forwards contextBudgetChars from block data to useChatController', () => {
+    useChatController.mockClear();
+    useChatController.mockReturnValue(emptyChatController());
+
+    const { rerender } = render(
+      <ChatWindowWrapped persona={mockPersona} contextBudgetChars={80000} />,
+    );
+    expect(useChatController).toHaveBeenCalledWith(
+      expect.objectContaining({ contextBudgetChars: 80000 }),
+    );
+
+    useChatController.mockClear();
+    rerender(<ChatWindowWrapped persona={mockPersona} />);
+    expect(useChatController).toHaveBeenCalledWith(
+      expect.objectContaining({ contextBudgetChars: undefined }),
+    );
   });
 });

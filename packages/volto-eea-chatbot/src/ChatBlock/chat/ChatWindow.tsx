@@ -67,6 +67,7 @@ interface ChatWindowProps {
   enableToolSelection?: boolean;
   allowedTools?: (number | string)[];
   defaultEnabledTools?: (number | string)[];
+  contextBudgetChars?: number | string;
   isPlaywrightTest?: boolean;
   initialQuery?: string | null;
   initialDeepResearch?: string | null;
@@ -115,6 +116,7 @@ function ChatWindow({
     enableToolSelection = true,
     allowedTools,
     defaultEnabledTools,
+    contextBudgetChars,
     hideSourcesTab,
     extraRemarkPlugins,
     extraMarkdownComponents,
@@ -173,6 +175,7 @@ function ChatWindow({
     toggleTool,
     enableTool,
     availableTools,
+    contextTruncated,
   } = useChatController({
     personaId: persona.id,
     persona,
@@ -182,6 +185,7 @@ function ChatWindow({
     onyxVersion,
     allowedToolIds: allowedTools,
     defaultEnabledToolIds: defaultEnabledTools,
+    contextBudgetChars,
   });
 
   // Start on the right screen when the URL already carries a session or query,
@@ -540,6 +544,15 @@ function ChatWindow({
                   </div>
                 )}
             </div>
+
+            {contextTruncated && (
+              <div className="context-truncated-notice" role="status">
+                <FormattedMessage
+                  id="Some earlier messages could not be carried over"
+                  defaultMessage="Some earlier messages could not be carried over"
+                />
+              </div>
+            )}
           </>
         )}
       </div>

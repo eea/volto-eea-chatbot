@@ -128,6 +128,7 @@ export function ChatBlockSchema({ assistants, data = {} }) {
           'starterPromptsPosition',
           'enableQgen',
           'deepResearch',
+          'contextBudgetChars',
           'enableShowTotalFailMessage',
           ...(data.enableShowTotalFailMessage ? ['totalFailMessage'] : []),
           'qualityCheck',
@@ -207,6 +208,12 @@ export function ChatBlockSchema({ assistants, data = {} }) {
           ['user_on', 'User choice, on by default'],
           ['user_off', 'User choice, off by default'],
         ],
+      },
+      contextBudgetChars: {
+        title: 'Context carry-over limit',
+        type: 'number',
+        description:
+          'Maximum number of characters of earlier conversation carried into a new session when continuing a shared conversation or switching assistant. Leave empty to use the site default.',
       },
       assistant: {
         title: 'Assistant',

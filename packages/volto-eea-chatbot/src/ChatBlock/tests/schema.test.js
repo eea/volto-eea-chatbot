@@ -305,4 +305,23 @@ describe('ChatBlockSchema', () => {
       ['20', 'EEA Indicators (MCP)'],
     ]);
   });
+
+  it('includes contextBudgetChars in default fieldset after deepResearch with type number and no default', () => {
+    const schema = ChatBlockSchema({ assistants: mockAssistants, data: {} });
+    const defaultFields = schema.fieldsets[0].fields;
+
+    expect(defaultFields).toContain('contextBudgetChars');
+    expect(defaultFields.indexOf('contextBudgetChars')).toBe(
+      defaultFields.indexOf('deepResearch') + 1,
+    );
+    expect(schema.properties.contextBudgetChars).toBeDefined();
+    expect(schema.properties.contextBudgetChars.type).toBe('number');
+    expect(schema.properties.contextBudgetChars.title).toBe(
+      'Context carry-over limit',
+    );
+    expect(schema.properties.contextBudgetChars.description).toMatch(
+      /site default/i,
+    );
+    expect('default' in schema.properties.contextBudgetChars).toBe(false);
+  });
 });

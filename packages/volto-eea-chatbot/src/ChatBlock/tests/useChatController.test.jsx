@@ -18,7 +18,15 @@ vi.mock(
 );
 
 describe('useChatController', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...originalEnv };
+    delete process.env.RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS;
+  });
+
   afterEach(() => {
+    process.env = originalEnv;
     vi.restoreAllMocks();
     mockSendMessage.mockImplementation(async function* () {
       yield [];
@@ -727,5 +735,361 @@ describe('useChatController', () => {
     expect(createChatSession).not.toHaveBeenCalled();
     expect(result.current.chatSessionId).toBe('shared-session-123');
     expect(result.current.sharedParentSessionId).toBe('shared-session-123');
+  });
+
+  it('bounds additionalContext using RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS on shared continuation without fetching', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch');
+    createChatSession.mockClear();
+    createChatSession.mockResolvedValueOnce('forked-session-71');
+
+    const { result } = renderHook(() =>
+      useChatController({
+        personaId: 71,
+        persona: { id: 71, name: 'EEA Assistant', tools: [] },
+      }),
+    );
+
+    const sharedMessages = [
+      {
+        messageId: 1,
+        nodeId: 1,
+        type: 'user',
+        message: 'Older question from first exchange',
+        packets: [],
+      },
+      {
+        messageId: 2,
+        nodeId: 2,
+        type: 'assistant',
+        message: 'Older answer from first exchange',
+        packets: [],
+      },
+      {
+        messageId: 3,
+        nodeId: 3,
+        type: 'user',
+        message: 'Recent question',
+        packets: [],
+      },
+      {
+        messageId: 4,
+        nodeId: 4,
+        type: 'assistant',
+        message: 'Recent answer',
+        packets: [],
+      },
+    ];
+
+    act(() => {
+      result.current.loadChatSession('shared-71', sharedMessages, true);
+    });
+
+    const expectedKept = 'User: Recent question\n\nAssistant: Recent answer';
+    process.env.RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS = String(
+      expectedKept.length + 5,
+    );
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Follow up' });
+    });
+
+    expect(createChatSession).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.current.contextTruncated).toBe(true);
+    expect(mockSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatSessionId: 'forked-session-71',
+        additionalContext: expectedKept,
+        parentMessageId: null,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Second follow up' });
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockSendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        chatSessionId: 'forked-session-71',
+        additionalContext: expectedKept,
+      }),
+    );
+  });
+
+  it('continues shared conversation with 150000 default bound when no block or env budget is set', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch');
+    createChatSession.mockResolvedValueOnce('forked-session-72');
+
+    const { result } = renderHook(() =>
+      useChatController({
+        personaId: 72,
+        persona: { id: 72, name: 'EEA Assistant', tools: [] },
+      }),
+    );
+
+    const largeOld = 'A'.repeat(100000);
+    const largeRecent = 'B'.repeat(100000);
+    const sharedMessages = [
+      { messageId: 1, nodeId: 1, type: 'user', message: 'Old', packets: [] },
+      {
+        messageId: 2,
+        nodeId: 2,
+        type: 'assistant',
+        message: largeOld,
+        packets: [],
+      },
+      {
+        messageId: 3,
+        nodeId: 3,
+        type: 'user',
+        message: 'Recent',
+        packets: [],
+      },
+      {
+        messageId: 4,
+        nodeId: 4,
+        type: 'assistant',
+        message: largeRecent,
+        packets: [],
+      },
+    ];
+
+    act(() => {
+      result.current.loadChatSession('shared-72', sharedMessages, true);
+    });
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Continue anyway' });
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.current.chatSessionId).toBe('forked-session-72');
+    expect(result.current.contextTruncated).toBe(true);
+    expect(mockSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatSessionId: 'forked-session-72',
+        additionalContext: `User: Recent\n\nAssistant: ${largeRecent}`,
+      }),
+    );
+  });
+
+  it('prefers block contextBudgetChars over RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS without fetching', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch');
+    createChatSession.mockResolvedValueOnce('forked-block-74');
+    process.env.RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS = '500000';
+
+    const sharedMessages = [
+      {
+        messageId: 1,
+        nodeId: 1,
+        type: 'user',
+        message: 'Older question from first turn',
+        packets: [],
+      },
+      {
+        messageId: 2,
+        nodeId: 2,
+        type: 'assistant',
+        message: 'Older answer from first turn',
+        packets: [],
+      },
+      {
+        messageId: 3,
+        nodeId: 3,
+        type: 'user',
+        message: 'Recent question',
+        packets: [],
+      },
+      {
+        messageId: 4,
+        nodeId: 4,
+        type: 'assistant',
+        message: 'Recent answer',
+        packets: [],
+      },
+    ];
+
+    const expectedKept = 'User: Recent question\n\nAssistant: Recent answer';
+
+    const { result } = renderHook(() =>
+      useChatController({
+        personaId: 74,
+        persona: { id: 74, name: 'EEA Assistant', tools: [] },
+        contextBudgetChars: expectedKept.length + 5,
+      }),
+    );
+
+    act(() => {
+      result.current.loadChatSession('shared-74', sharedMessages, true);
+    });
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Block override follow-up' });
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.current.contextTruncated).toBe(true);
+    expect(mockSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatSessionId: 'forked-block-74',
+        additionalContext: expectedKept,
+      }),
+    );
+  });
+
+  it('appends the user message and sets loading state while createChatSession is pending', async () => {
+    let resolveSession;
+    createChatSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSession = resolve;
+        }),
+    );
+
+    const { result } = renderHook(() => useChatController({ personaId: 1 }));
+
+    let submitPromise;
+    act(() => {
+      submitPromise = result.current.onSubmit({ message: 'Hello pending' });
+    });
+
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.messages).toHaveLength(1);
+    expect(result.current.messages[0]).toEqual(
+      expect.objectContaining({
+        type: 'user',
+        message: 'Hello pending',
+      }),
+    );
+
+    resolveSession('session-pending');
+    await act(async () => {
+      await submitPromise;
+    });
+
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.chatSessionId).toBe('session-pending');
+  });
+
+  it('keeps the user message with an ERROR packet and clears loading when createChatSession rejects', async () => {
+    createChatSession.mockRejectedValueOnce(
+      new Error('Session creation failed'),
+    );
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { result } = renderHook(() => useChatController({ personaId: 1 }));
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Will fail' });
+    });
+
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.messages).toHaveLength(1);
+    expect(result.current.messages[0]).toEqual(
+      expect.objectContaining({
+        type: 'user',
+        message: 'Will fail',
+        packets: [
+          {
+            ind: -1,
+            obj: {
+              type: PacketType.ERROR,
+              error: 'Session creation failed',
+            },
+          },
+        ],
+      }),
+    );
+
+    consoleSpy.mockRestore();
+  });
+
+  it('bounds additionalContext from the pre-submit transcript while createChatSession is pending on shared continuation', async () => {
+    let resolveSession;
+    createChatSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSession = resolve;
+        }),
+    );
+
+    const { result } = renderHook(() =>
+      useChatController({
+        personaId: 73,
+        persona: { id: 73, name: 'EEA Assistant', tools: [] },
+      }),
+    );
+
+    const sharedMessages = [
+      {
+        messageId: 1,
+        nodeId: 1,
+        type: 'user',
+        message: 'Old question from first turn',
+        packets: [],
+      },
+      {
+        messageId: 2,
+        nodeId: 2,
+        type: 'assistant',
+        message: 'Old answer from first turn',
+        packets: [],
+      },
+      {
+        messageId: 3,
+        nodeId: 3,
+        type: 'user',
+        message: 'Recent question',
+        packets: [],
+      },
+      {
+        messageId: 4,
+        nodeId: 4,
+        type: 'assistant',
+        message: 'Recent answer',
+        packets: [],
+      },
+    ];
+
+    act(() => {
+      result.current.loadChatSession('shared-73', sharedMessages, true);
+    });
+
+    const expectedKept = 'User: Recent question\n\nAssistant: Recent answer';
+    process.env.RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS = String(
+      expectedKept.length + 5,
+    );
+
+    let submitPromise;
+    act(() => {
+      submitPromise = result.current.onSubmit({
+        message: 'Pending session follow-up',
+      });
+    });
+
+    expect(result.current.isStreaming).toBe(true);
+    expect(result.current.messages).toHaveLength(5);
+    expect(result.current.messages[4]).toEqual(
+      expect.objectContaining({
+        type: 'user',
+        message: 'Pending session follow-up',
+      }),
+    );
+
+    resolveSession('forked-late-73');
+
+    await act(async () => {
+      await submitPromise;
+    });
+
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.contextTruncated).toBe(true);
+    expect(mockSendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatSessionId: 'forked-late-73',
+        additionalContext: expectedKept,
+      }),
+    );
   });
 });

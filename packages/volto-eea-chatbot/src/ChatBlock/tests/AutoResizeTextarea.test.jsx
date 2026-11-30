@@ -306,4 +306,32 @@ describe('AutoResizeTextarea', () => {
     );
     expect(textarea.value).toBe('Edited draft');
   });
+
+  it('keeps the draft when the submit is rejected', () => {
+    const onSubmit = vi.fn(() => false);
+    const { getByRole } = render(<AutoResizeTextarea onSubmit={onSubmit} />);
+
+    const textarea = getByRole('textbox');
+    fireEvent.change(textarea, { target: { value: 'A question' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false });
+
+    expect(onSubmit).toHaveBeenCalledWith({ message: 'A question' });
+    expect(textarea).toHaveValue('A question');
+    expect(trackEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not submit while the chosen assistant is unresolved', () => {
+    const onSubmit = vi.fn();
+    const { getByRole } = render(
+      <AutoResizeTextarea onSubmit={onSubmit} canSubmit={false} />,
+    );
+
+    const textarea = getByRole('textbox');
+    fireEvent.change(textarea, { target: { value: 'A question' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue('A question');
+    expect(getByRole('button', { name: /Send/ })).toBeDisabled();
+  });
 });

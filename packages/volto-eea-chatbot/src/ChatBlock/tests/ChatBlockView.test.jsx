@@ -34,9 +34,8 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/chat', () => ({
     initialQuery,
     initialDeepResearch,
     initialChatSessionId,
-    otherAssistantsIds,
-    availableAssistantIds,
-    initialAssistantId,
+    assistantOptions,
+    activeAssistantId,
   }) => (
     <div
       data-testid="chat-window"
@@ -46,15 +45,12 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/chat', () => ({
       data-initial-query={initialQuery || ''}
       data-initial-deep-research={initialDeepResearch || ''}
       data-initial-chat-session-id={initialChatSessionId || ''}
-      data-other-assistants-ids={
-        Array.isArray(otherAssistantsIds) ? otherAssistantsIds.join(',') : ''
-      }
-      data-available-assistant-ids={
-        Array.isArray(availableAssistantIds)
-          ? availableAssistantIds.join(',')
+      data-assistant-options={
+        Array.isArray(assistantOptions)
+          ? assistantOptions.map((option) => `${option.id}:${option.name}`).join(',')
           : ''
       }
-      data-initial-assistant-id={initialAssistantId || ''}
+      data-active-assistant-id={activeAssistantId || ''}
     >
       ChatWindow
     </div>
@@ -190,93 +186,5 @@ describe('ChatBlockView', () => {
     const chatWindow = screen.getByTestId('chat-window');
     expect(chatWindow).toHaveAttribute('data-initial-query', 'my question');
     expect(chatWindow).toHaveAttribute('data-initial-deep-research', 'false');
-  });
-
-  it('fetches the ?assistant= persona when offered and does not render ChatWindow before it resolves', async () => {
-    const { default: realWithOnyxData } = await vi.importActual(
-      '@eeacms/volto-eea-chatbot/ChatBlock/hocs/withOnyxData',
-    );
-    let resolvePersona;
-    superagent.get.mockReset();
-    superagent.get.mockReturnValue({
-      type: vi.fn().mockReturnValue(
-        new Promise((resolve) => {
-          resolvePersona = resolve;
-        }),
-      ),
-    });
-
-    const WrappedView = realWithOnyxData(mockOnyxState.callback)(ChatBlockView);
-
-    render(
-      <WrappedView
-        id="block-1"
-        data={{ assistant: '42', additionalAssistants: ['7', '9'] }}
-        location={{ search: '?assistant=7' }}
-      />,
-    );
-
-    expect(superagent.get).toHaveBeenCalledWith('/_da/persona/7');
-    expect(screen.queryByTestId('chat-window')).not.toBeInTheDocument();
-
-    await act(async () => {
-      resolvePersona({ body: { id: 7, name: 'Offered Assistant' } });
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('chat-window')).toBeInTheDocument();
-    });
-
-    const chatWindow = screen.getByTestId('chat-window');
-    expect(chatWindow).toHaveAttribute('data-persona', '7');
-    expect(chatWindow).toHaveAttribute('data-other-assistants-ids', '7,9');
-    expect(chatWindow).toHaveAttribute(
-      'data-available-assistant-ids',
-      '42,7,9',
-    );
-    expect(chatWindow).toHaveAttribute('data-initial-assistant-id', '7');
-  });
-
-  it('fetches the default persona when ?assistant= is not offered and blocks rendering until resolved', async () => {
-    const { default: realWithOnyxData } = await vi.importActual(
-      '@eeacms/volto-eea-chatbot/ChatBlock/hocs/withOnyxData',
-    );
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    let resolvePersona;
-    superagent.get.mockReset();
-    superagent.get.mockReturnValue({
-      type: vi.fn().mockReturnValue(
-        new Promise((resolve) => {
-          resolvePersona = resolve;
-        }),
-      ),
-    });
-
-    const WrappedView = realWithOnyxData(mockOnyxState.callback)(ChatBlockView);
-
-    render(
-      <WrappedView
-        id="block-1"
-        data={{ assistant: '42', additionalAssistants: ['7'] }}
-        location={{ search: '?assistant=99' }}
-      />,
-    );
-
-    expect(superagent.get).toHaveBeenCalledWith('/_da/persona/42');
-    expect(screen.queryByTestId('chat-window')).not.toBeInTheDocument();
-
-    await act(async () => {
-      resolvePersona({ body: { id: 42, name: 'Default Assistant' } });
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('chat-window')).toBeInTheDocument();
-    });
-
-    const chatWindow = screen.getByTestId('chat-window');
-    expect(chatWindow).toHaveAttribute('data-persona', '42');
-    expect(chatWindow).toHaveAttribute('data-other-assistants-ids', '7');
-    expect(chatWindow).toHaveAttribute('data-initial-assistant-id', '42');
-    warnSpy.mockRestore();
   });
 });

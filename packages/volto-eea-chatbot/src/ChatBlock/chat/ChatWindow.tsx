@@ -18,6 +18,7 @@ import QualityCheckToggle from '@eeacms/volto-eea-chatbot/ChatBlock/components/Q
 import EmptyState from '@eeacms/volto-eea-chatbot/ChatBlock/components/EmptyState';
 import { useChatController } from '@eeacms/volto-eea-chatbot/ChatBlock/hooks';
 import McpToolSelector from '@eeacms/volto-eea-chatbot/ChatBlock/components/McpToolSelector';
+import AssistantSelector from '@eeacms/volto-eea-chatbot/ChatBlock/components/AssistantSelector';
 import DeepResearchButton from '@eeacms/volto-eea-chatbot/ChatBlock/components/DeepResearchButton';
 import SVGIcon from '@eeacms/volto-eea-chatbot/ChatBlock/components/Icon';
 import PenIcon from '@eeacms/volto-eea-chatbot/icons/square-pen.svg';
@@ -34,6 +35,10 @@ import '@eeacms/volto-eea-chatbot/ChatBlock/style.less';
 interface ChatWindowProps {
   block_id?: string;
   persona: Persona;
+  assistantOptions?: { id: string; name: string }[];
+  activeAssistantId?: string | null;
+  canSubmitForSelection?: boolean;
+  onSelectAssistant?: (id: string) => void;
   rehypePrism?: any;
   remarkGfm?: any;
   placeholderPrompt?: string;
@@ -87,6 +92,10 @@ function ChatWindow({
   initialQuery,
   initialDeepResearch,
   initialChatSessionId,
+  assistantOptions = [],
+  activeAssistantId,
+  canSubmitForSelection = true,
+  onSelectAssistant,
   ...data
 }: ChatWindowProps) {
   const {
@@ -312,7 +321,11 @@ function ChatWindow({
   }, [clearChat, history]);
 
   const handleFormSubmit = useCallback(
-    ({ message }: { message: string }) => {
+    ({ message }: { message: string }): boolean => {
+      if (!canSubmitForSelection) {
+        return false;
+      }
+
       if (
         isSharedView &&
         !hasTrackedContinuationRef.current &&
@@ -325,8 +338,11 @@ function ChatWindow({
           name: initialChatSessionId || 'Continuation',
         });
       }
-      onSubmit({ message });
-      setShowLandingPage(false);
+      const accepted = onSubmit({ message }) !== false;
+      if (accepted) {
+        setShowLandingPage(false);
+      }
+      return accepted;
     },
     [
       onSubmit,
@@ -334,6 +350,7 @@ function ChatWindow({
       enableMatomoTracking,
       persona,
       initialChatSessionId,
+      canSubmitForSelection,
     ],
   );
 
@@ -634,6 +651,20 @@ function ChatWindow({
                 onCancel={cancelStreaming}
                 enableMatomoTracking={enableMatomoTracking}
                 persona={persona}
+                canSubmit={canSubmitForSelection}
+                sendLeading={
+                  !isEditMode && (
+                    <AssistantSelector
+                      options={assistantOptions}
+                      activeId={activeAssistantId ?? null}
+                      disabled={isStreaming}
+                      onSelect={(id: string) => {
+                        onSelectAssistant?.(id);
+                        textareaRef.current?.focus();
+                      }}
+                    />
+                  )
+                }
                 onSubmit={handleFormSubmit}
                 availableTools={availableTools}
                 selectedToolIds={selectedToolIds}

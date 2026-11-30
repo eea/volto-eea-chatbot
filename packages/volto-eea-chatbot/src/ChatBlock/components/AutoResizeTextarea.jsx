@@ -45,6 +45,8 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
     persona,
     toolbarLeft,
     toolbarRight,
+    sendLeading,
+    canSubmit = true,
     availableTools = [],
     selectedToolIds = [],
     onEnableTool,
@@ -104,17 +106,23 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (!canSubmit) {
+      return;
+    }
     const trimmedInput = input.trim();
     if (trimmedInput) {
-      if (enableMatomoTracking) {
-        trackEvent({
-          category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
-          action: 'Chatbot: Type a question',
-          name: 'Message submitted',
-        });
+      const accepted = onSubmit({ message: input });
+
+      if (accepted !== false) {
+        if (enableMatomoTracking) {
+          trackEvent({
+            category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
+            action: 'Chatbot: Type a question',
+            name: 'Message submitted',
+          });
+        }
+        setInput('');
       }
-      onSubmit({ message: input });
-      setInput('');
     }
   };
 
@@ -140,6 +148,7 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
   const actions = (
     <div className="chat-composer-toolbar-right chat-right-actions">
       {toolbarRight}
+      {sendLeading}
       {showStopButton ? (
         <Button
           className="stop-btn"
@@ -159,7 +168,7 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
           onKeyDown={(e) => {
             handleSubmit(e);
           }}
-          disabled={isStreaming || input.trim() === ''}
+          disabled={isStreaming || !canSubmit || input.trim() === ''}
           onClick={(e) => {
             handleSubmit(e);
           }}

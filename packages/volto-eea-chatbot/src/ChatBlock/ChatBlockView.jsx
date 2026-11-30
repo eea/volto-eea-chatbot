@@ -4,9 +4,9 @@ import { parse } from 'qs';
 import withOnyxData from './hocs/withOnyxData';
 import { ChatWindow } from './chat';
 import { getChatVariation } from './variations';
+import { useAssistantSelection, useSwitchablePersonas } from './hooks';
 import {
   getAvailableAssistantIds,
-  getOtherAssistantIds,
   getUnofferedAssistantQuery,
   resolveInitialAssistantId,
 } from './utils/assistantSelection';
@@ -19,7 +19,6 @@ function ChatBlockView(props) {
     [location],
   );
 
-  const otherAssistantsIds = useMemo(() => getOtherAssistantIds(data), [data]);
   const availableAssistantIds = useMemo(
     () => getAvailableAssistantIds(data),
     [data],
@@ -33,6 +32,36 @@ function ChatBlockView(props) {
       }),
     [data, location?.search, isEditMode],
   );
+
+  // The initial assistant is already resolved by the blocking fetch; asking the
+  // deferred loader for it as well would request the same record twice.
+  const deferredPersonaIds = useMemo(
+    () =>
+      availableAssistantIds.filter(
+        (personaId) => personaId !== initialAssistantId,
+      ),
+    [availableAssistantIds, initialAssistantId],
+  );
+
+  const { personasById, loading: otherLoading } = useSwitchablePersonas({
+    personaIds: deferredPersonaIds,
+    enabled: !isEditMode,
+  });
+
+  const otherPersonas = useMemo(
+    () => Object.values(personasById),
+    [personasById],
+  );
+
+  const selection = useAssistantSelection({
+    primary: assistantData,
+    availableIds: availableAssistantIds,
+    initialId: initialAssistantId,
+    otherPersonas,
+    otherLoading,
+  });
+
+  const activePersona = selection.activePersona || assistantData || null;
 
   useEffect(() => {
     const unoffered = getUnofferedAssistantQuery({
@@ -69,16 +98,17 @@ function ChatBlockView(props) {
 
   return assistantData ? (
     <Presentation
-      persona={assistantData}
+      persona={activePersona}
+      assistantOptions={selection.options}
+      activeAssistantId={selection.activeId}
+      canSubmitForSelection={selection.canSubmit}
+      onSelectAssistant={selection.select}
       isEditMode={isEditMode}
       isPlaywrightTest={isPlaywrightTest}
       block_id={id}
       initialQuery={initialQuery}
       initialDeepResearch={initialDeepResearch}
       initialChatSessionId={initialChatSessionId}
-      otherAssistantsIds={otherAssistantsIds}
-      availableAssistantIds={availableAssistantIds}
-      initialAssistantId={initialAssistantId}
       {...data}
     />
   ) : (

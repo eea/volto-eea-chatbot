@@ -8,3 +8,4 @@ export { useScrollonStream } from './useScrollonStream';
 export { useChunkEvidence } from './useChunkEvidence';
 export { useSingleFlight } from './useSingleFlight';
 export { useSwitchablePersonas } from './useSwitchablePersonas';
+export { useAssistantSelection } from './useAssistantSelection';

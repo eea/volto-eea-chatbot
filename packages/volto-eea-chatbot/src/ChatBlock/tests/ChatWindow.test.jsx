@@ -64,44 +64,65 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/hooks', () => ({
 
 vi.mock(
   '@eeacms/volto-eea-chatbot/ChatBlock/components/AutoResizeTextarea',
-  () => ({
-    __esModule: true,
-    default: ({
-      placeholder,
-      isStreaming,
-      stopButton,
-      onCancel,
-      toolbarLeft,
-      toolbarRight,
-      onSubmit,
-      initialValue,
-    }) => (
-      <div>
-        <textarea
-          data-testid="autoresize-textarea"
-          placeholder={placeholder}
-          defaultValue={initialValue}
-        />
-        {toolbarLeft && (
-          <div data-testid="mock-toolbar-left">{toolbarLeft}</div>
-        )}
-        {toolbarRight && (
-          <div data-testid="mock-toolbar-right">{toolbarRight}</div>
-        )}
-        {stopButton === 'input' && isStreaming && (
-          <button data-testid="mock-stop-button" onClick={onCancel}>
-            Stop
-          </button>
-        )}
-        <button
-          data-testid="mock-submit-button"
-          onClick={() => onSubmit && onSubmit({ message: 'follow-up' })}
-        >
-          Submit
-        </button>
-      </div>
-    ),
-  }),
+  async () => {
+    const { forwardRef } = await import('react');
+
+    return {
+      __esModule: true,
+      default: forwardRef(
+        (
+          {
+            placeholder,
+            isStreaming,
+            stopButton,
+            onCancel,
+            toolbarLeft,
+            toolbarRight,
+            sendLeading,
+            canSubmit = true,
+            onSubmit,
+            initialValue,
+          },
+          ref,
+        ) => (
+          <div>
+            <textarea
+              ref={ref}
+              data-testid="autoresize-textarea"
+              placeholder={placeholder}
+              defaultValue={initialValue}
+            />
+            {sendLeading && (
+              <div data-testid="mock-send-leading">{sendLeading}</div>
+            )}
+            <button
+              type="button"
+              aria-label="Send"
+              disabled={!canSubmit}
+              onClick={() => onSubmit?.({ message: 'typed question' })}
+            />
+            {toolbarLeft && (
+              <div data-testid="mock-toolbar-left">{toolbarLeft}</div>
+            )}
+            {toolbarRight && (
+              <div data-testid="mock-toolbar-right">{toolbarRight}</div>
+            )}
+            {stopButton === 'input' && isStreaming && (
+              <button data-testid="mock-stop-button" onClick={onCancel}>
+                Stop
+              </button>
+            )}
+            <button
+              data-testid="mock-submit-button"
+              onClick={() => onSubmit && onSubmit({ message: 'follow-up' })}
+            >
+              Submit
+            </button>
+          </div>
+        ),
+      ),
+    };
+  },
 );
 
 const emptyChatController = () => ({
@@ -1255,6 +1276,144 @@ describe('ChatWindow', () => {
         '/assistant-page?assistant=7',
       );
     });
+  });
+
+  it('shows the assistant selector once two assistants are available and hands the choice back', () => {
+    const onSelectAssistant = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      chatSessionId: 'session-1',
+      messages: [
+        {
+          messageId: 1,
+          message: 'Hello',
+          type: 'user',
+          packets: [],
+          files: [],
+          toolCall: null,
+          parentNodeId: null,
+          nodeId: 1,
+        },
+      ],
+    });
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        assistantOptions={[
+          { id: '42', name: 'Default Assistant' },
+          { id: '7', name: 'Green Guru' },
+        ]}
+        activeAssistantId="42"
+        onSelectAssistant={onSelectAssistant}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Change assistant/ }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Green Guru/ }));
+
+    expect(onSelectAssistant).toHaveBeenCalledWith('7');
+    expect(screen.getByTestId('autoresize-textarea')).toHaveFocus();
+  });
+
+  it('shows the selector on the landing state, before any message exists', () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      messages: [],
+    });
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        assistantOptions={[
+          { id: '42', name: 'Default Assistant' },
+          { id: '7', name: 'Green Guru' },
+        ]}
+        activeAssistantId="42"
+      />,
+    );
+
+    expect(
+      screen.getByRole('button', { name: /Change assistant/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('does not render the assistant selector in the editor preview', () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      messages: [],
+    });
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        isEditMode
+        assistantOptions={[
+          { id: '42', name: 'Default Assistant' },
+          { id: '7', name: 'Green Guru' },
+        ]}
+        activeAssistantId="42"
+      />,
+    );
+
+    expect(
+      screen.queryByRole('button', { name: /Change assistant/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render the assistant selector when only one assistant is configured', () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      chatSessionId: 'session-1',
+    });
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        assistantOptions={[{ id: '42', name: 'Default Assistant' }]}
+        activeAssistantId="42"
+      />,
+    );
+
+    expect(
+      screen.queryByRole('button', { name: /Change assistant/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('blocks sending while the chosen assistant is still unresolved', () => {
+    const mockOnSubmit = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      onSubmit: mockOnSubmit,
+      chatSessionId: 'session-1',
+      messages: [
+        {
+          messageId: 1,
+          message: 'Hello',
+          type: 'user',
+          packets: [],
+          files: [],
+          toolCall: null,
+          parentNodeId: null,
+          nodeId: 1,
+        },
+      ],
+    });
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        canSubmitForSelection={false}
+        assistantOptions={[
+          { id: '42', name: 'Default Assistant' },
+          { id: '7', name: 'Green Guru' },
+        ]}
+        activeAssistantId="7"
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /Send/ })).toBeDisabled();
+    expect(mockOnSubmit).not.toHaveBeenCalled();
   });
 
   it('keeps the assistant parameter when a shared conversation is cleared', async () => {

@@ -16,6 +16,17 @@ const Loader = () => (
   </Placeholder>
 );
 
+/**
+ * Fetches one record and renders the wrapped component with it, or a loader
+ * while unresolved.
+ *
+ * Contract: the fetcher is keyed on `depKey`, and a result belongs to the
+ * dependency that produced it. A dependency change resets to the loader, a
+ * response whose run has been superseded is dropped, and the value is stamped
+ * with its dependency so data from another key can never be rendered as
+ * current. Callers that need the previous value on screen during a refetch
+ * should not use this wrapper.
+ */
 export default function withOnyxData(callback) {
   function wrapper(Component) {
     function WrappedComponent(props) {

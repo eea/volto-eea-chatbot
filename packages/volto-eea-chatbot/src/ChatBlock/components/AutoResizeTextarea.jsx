@@ -45,13 +45,19 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
     persona,
     toolbarLeft,
     toolbarRight,
+    sendLeading,
+    canSubmit = true,
     availableTools = [],
     selectedToolIds = [],
     onEnableTool,
+    initialValue = '',
     ...rest
   } = props;
   const intl = useIntl();
-  const [input, setInput] = React.useState('');
+  const [input, setInput] = React.useState(() => initialValue || '');
+  // Synchronous lock: React state updates are not visible to a second Enter
+  // event fired before the re-render, and each one would create a session.
+  const submittingRef = React.useRef(false);
   const [dismissedToolIds, setDismissedToolIds] = React.useState(
     () => new Set(),
   );
@@ -101,19 +107,32 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
     setDismissedToolIds((prev) => new Set([...prev, tool.id]));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!canSubmit || submittingRef.current) {
+      return;
+    }
     const trimmedInput = input.trim();
-    if (trimmedInput) {
-      if (enableMatomoTracking) {
-        trackEvent({
-          category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
-          action: 'Chatbot: Type a question',
-          name: 'Message submitted',
-        });
+    if (!trimmedInput) {
+      return;
+    }
+
+    submittingRef.current = true;
+    try {
+      const accepted = await onSubmit({ message: input });
+
+      if (accepted !== false) {
+        if (enableMatomoTracking) {
+          trackEvent({
+            category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
+            action: 'Chatbot: Type a question',
+            name: 'Message submitted',
+          });
+        }
+        setInput('');
       }
-      onSubmit({ message: input });
-      setInput('');
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -139,6 +158,7 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
   const actions = (
     <div className="chat-composer-toolbar-right chat-right-actions">
       {toolbarRight}
+      {sendLeading}
       {showStopButton ? (
         <Button
           className="stop-btn"
@@ -158,7 +178,7 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
           onKeyDown={(e) => {
             handleSubmit(e);
           }}
-          disabled={isStreaming || input.trim() === ''}
+          disabled={isStreaming || !canSubmit || input.trim() === ''}
           onClick={(e) => {
             handleSubmit(e);
           }}

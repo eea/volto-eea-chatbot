@@ -18,6 +18,7 @@ import QualityCheckToggle from '@eeacms/volto-eea-chatbot/ChatBlock/components/Q
 import EmptyState from '@eeacms/volto-eea-chatbot/ChatBlock/components/EmptyState';
 import { useChatController } from '@eeacms/volto-eea-chatbot/ChatBlock/hooks';
 import McpToolSelector from '@eeacms/volto-eea-chatbot/ChatBlock/components/McpToolSelector';
+import AssistantSelector from '@eeacms/volto-eea-chatbot/ChatBlock/components/AssistantSelector';
 import DeepResearchButton from '@eeacms/volto-eea-chatbot/ChatBlock/components/DeepResearchButton';
 import SVGIcon from '@eeacms/volto-eea-chatbot/ChatBlock/components/Icon';
 import PenIcon from '@eeacms/volto-eea-chatbot/icons/square-pen.svg';
@@ -27,12 +28,18 @@ import {
   getSharedChatSession,
   deserializeChatSession,
 } from '@eeacms/volto-eea-chatbot/ChatBlock/services/chatSessionService';
+import { urlWithoutParams } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/urlParams';
 
 import '@eeacms/volto-eea-chatbot/ChatBlock/style.less';
 
 interface ChatWindowProps {
   block_id?: string;
   persona: Persona;
+  assistantOptions?: { id: string; name: string }[];
+  activeAssistantId?: string | null;
+  canSubmitForSelection?: boolean;
+  onSelectAssistant?: (id: string) => void;
+  onAdoptAssistant?: (id: string | number | null | undefined) => void;
   rehypePrism?: any;
   remarkGfm?: any;
   placeholderPrompt?: string;
@@ -67,6 +74,7 @@ interface ChatWindowProps {
   enableToolSelection?: boolean;
   allowedTools?: (number | string)[];
   defaultEnabledTools?: (number | string)[];
+  contextBudgetChars?: number | string;
   isPlaywrightTest?: boolean;
   initialQuery?: string | null;
   initialDeepResearch?: string | null;
@@ -85,6 +93,11 @@ function ChatWindow({
   initialQuery,
   initialDeepResearch,
   initialChatSessionId,
+  assistantOptions = [],
+  activeAssistantId,
+  canSubmitForSelection = true,
+  onSelectAssistant,
+  onAdoptAssistant,
   ...data
 }: ChatWindowProps) {
   const {
@@ -115,6 +128,7 @@ function ChatWindow({
     enableToolSelection = true,
     allowedTools,
     defaultEnabledTools,
+    contextBudgetChars,
     hideSourcesTab,
     extraRemarkPlugins,
     extraMarkdownComponents,
@@ -173,6 +187,7 @@ function ChatWindow({
     toggleTool,
     enableTool,
     availableTools,
+    contextTruncated,
   } = useChatController({
     personaId: persona.id,
     persona,
@@ -182,6 +197,7 @@ function ChatWindow({
     onyxVersion,
     allowedToolIds: allowedTools,
     defaultEnabledToolIds: defaultEnabledTools,
+    contextBudgetChars,
   });
 
   // Start on the right screen when the URL already carries a session or query,
@@ -200,6 +216,7 @@ function ChatWindow({
     Boolean(initialChatSessionId),
   );
   const [sharedSessionError, setSharedSessionError] = useState(false);
+  const [sharedPartial, setSharedPartial] = useState(false);
 
   const history = useHistory();
   const intl = useIntl();
@@ -217,6 +234,7 @@ function ChatWindow({
     if (!initialChatSessionId) {
       setSharedSessionLoading(false);
       setSharedSessionError(false);
+      setSharedPartial(false);
       if (!hasInitialQuery) {
         urlStatePendingRef.current = false;
         if (previousSessionIdRef.current) {
@@ -231,6 +249,7 @@ function ChatWindow({
     if (messages.length === 0) {
       setSharedSessionLoading(true);
       setSharedSessionError(false);
+      setSharedPartial(false);
       setShowLandingPage(false);
 
       getSharedChatSession(initialChatSessionId)
@@ -239,6 +258,10 @@ function ChatWindow({
           urlStatePendingRef.current = false;
           const deserialized = deserializeChatSession(detail);
           loadChatSession(initialChatSessionId, deserialized);
+          setSharedPartial(Boolean(detail?.partial));
+          // The conversation belongs to whoever actually answered it, whatever
+          // the URL asked for.
+          onAdoptAssistant?.(detail?.persona_id);
           setIsSharedView(true);
           setSharedSessionLoading(false);
         })
@@ -248,6 +271,7 @@ function ChatWindow({
           // eslint-disable-next-line no-console
           console.error('Failed to load shared conversation:', err);
           setSharedSessionError(true);
+          setSharedPartial(false);
           setSharedSessionLoading(false);
         });
     }
@@ -275,7 +299,9 @@ function ChatWindow({
         (window.location?.search?.includes('chat=') ||
           window.location?.search?.includes('session='))
       ) {
-        history.replace(window.location.pathname);
+        history.replace(
+          urlWithoutParams(window.location, ['chat', 'session', 'query']),
+        );
       }
     }
   }, [chatSessionId, isSharedView, initialChatSessionId, history]);
@@ -292,18 +318,25 @@ function ChatWindow({
     clearChat();
     setIsSharedView(false);
     setSharedSessionError(false);
+    setSharedPartial(false);
     setShowLandingPage(true);
     if (
       typeof window !== 'undefined' &&
       (window.location?.search?.includes('chat=') ||
         window.location?.search?.includes('session='))
     ) {
-      history.replace(window.location.pathname);
+      history.replace(
+        urlWithoutParams(window.location, ['chat', 'session', 'query']),
+      );
     }
   }, [clearChat, history]);
 
   const handleFormSubmit = useCallback(
-    ({ message }: { message: string }) => {
+    async ({ message }: { message: string }): Promise<boolean> => {
+      if (!canSubmitForSelection) {
+        return false;
+      }
+
       if (
         isSharedView &&
         !hasTrackedContinuationRef.current &&
@@ -316,8 +349,11 @@ function ChatWindow({
           name: initialChatSessionId || 'Continuation',
         });
       }
-      onSubmit({ message });
-      setShowLandingPage(false);
+      const accepted = (await onSubmit({ message })) !== false;
+      if (accepted) {
+        setShowLandingPage(false);
+      }
+      return accepted;
     },
     [
       onSubmit,
@@ -325,6 +361,7 @@ function ChatWindow({
       enableMatomoTracking,
       persona,
       initialChatSessionId,
+      canSubmitForSelection,
     ],
   );
 
@@ -342,13 +379,18 @@ function ChatWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-submit query from URL parameter on mount
+  // Auto-submit query from URL parameter on mount (suppressed when opening a shared session)
   useEffect(() => {
-    if (hasInitialQuery && messages.length === 0 && !isStreaming) {
+    if (
+      hasInitialQuery &&
+      !initialChatSessionId &&
+      messages.length === 0 &&
+      !isStreaming
+    ) {
       urlStatePendingRef.current = false;
       onSubmit({ message: initialQuery });
       setShowLandingPage(false);
-      history.replace(window.location.pathname);
+      history.replace(urlWithoutParams(window.location, ['query']));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -540,6 +582,15 @@ function ChatWindow({
                   </div>
                 )}
             </div>
+
+            {contextTruncated && (
+              <div className="context-truncated-notice" role="status">
+                <FormattedMessage
+                  id="Some earlier messages could not be carried over"
+                  defaultMessage="Some earlier messages could not be carried over"
+                />
+              </div>
+            )}
           </>
         )}
       </div>
@@ -581,6 +632,19 @@ function ChatWindow({
         {/* @ts-ignore */}
         {sharedSessionLoading || sharedSessionError ? null : (
           <>
+            {isSharedView && sharedPartial && (
+              <div
+                className="shared-chat-notice shared-partial-notice"
+                role="status"
+              >
+                <span className="shared-chat-notice-text">
+                  <FormattedMessage
+                    id="Some earlier messages could not be included"
+                    defaultMessage="Some earlier messages could not be included"
+                  />
+                </span>
+              </div>
+            )}
             {isSharedView && (
               <div className="shared-chat-notice">
                 <span className="shared-chat-notice-text">
@@ -598,6 +662,11 @@ function ChatWindow({
                 maxRows={8}
                 minRows={1}
                 ref={textareaRef}
+                initialValue={
+                  initialChatSessionId && hasInitialQuery
+                    ? initialQuery || undefined
+                    : undefined
+                }
                 placeholder={
                   messages.length > 0 ? 'Ask follow-up...' : placeholderPrompt
                 }
@@ -606,6 +675,20 @@ function ChatWindow({
                 onCancel={cancelStreaming}
                 enableMatomoTracking={enableMatomoTracking}
                 persona={persona}
+                canSubmit={canSubmitForSelection}
+                sendLeading={
+                  !isEditMode && (
+                    <AssistantSelector
+                      options={assistantOptions}
+                      activeId={activeAssistantId ?? null}
+                      disabled={isStreaming}
+                      onSelect={(id: string) => {
+                        onSelectAssistant?.(id);
+                        textareaRef.current?.focus();
+                      }}
+                    />
+                  )
+                }
                 onSubmit={handleFormSubmit}
                 availableTools={availableTools}
                 selectedToolIds={selectedToolIds}

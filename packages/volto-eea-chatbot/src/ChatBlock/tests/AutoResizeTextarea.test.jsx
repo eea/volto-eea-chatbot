@@ -1,4 +1,4 @@
-import { render, fireEvent } from '@testing-library/react';
+import { render, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import AutoResizeTextarea from '@eeacms/volto-eea-chatbot/ChatBlock/components/AutoResizeTextarea';
 import { trackEvent } from '@eeacms/volto-matomo/utils';
@@ -27,7 +27,7 @@ describe('AutoResizeTextarea', () => {
     expect(getByLabelText('Send')).toBeInTheDocument();
   });
 
-  it('calls onSubmit with input text on Enter key press', () => {
+  it('calls onSubmit with input text on Enter key press', async () => {
     const mockSubmit = vi.fn();
     const { getByRole } = render(<AutoResizeTextarea onSubmit={mockSubmit} />);
     const textarea = getByRole('textbox');
@@ -35,7 +35,9 @@ describe('AutoResizeTextarea', () => {
     fireEvent.change(textarea, { target: { value: 'Hello' } });
     fireEvent.keyDown(textarea, { key: 'Enter', code: 'Enter' });
 
-    expect(mockSubmit).toHaveBeenCalledWith({ message: 'Hello' });
+    await waitFor(() => {
+      expect(mockSubmit).toHaveBeenCalledWith({ message: 'Hello' });
+    });
   });
 
   it('does not call onSubmit if input is empty', () => {
@@ -283,5 +285,57 @@ describe('AutoResizeTextarea', () => {
     fireEvent.click(dismissBtn);
 
     expect(queryByText('@EEA Data Connector')).not.toBeInTheDocument();
+  });
+
+  it('seeds the draft from initialValue on mount without becoming controlled', () => {
+    const mockSubmit = vi.fn();
+    const { getByRole, getByLabelText, rerender } = render(
+      <AutoResizeTextarea
+        onSubmit={mockSubmit}
+        initialValue="Draft from URL"
+      />,
+    );
+
+    const textarea = getByRole('textbox');
+    expect(textarea.value).toBe('Draft from URL');
+    expect(getByLabelText('Send')).not.toBeDisabled();
+
+    fireEvent.change(textarea, { target: { value: 'Edited draft' } });
+    expect(textarea.value).toBe('Edited draft');
+
+    rerender(
+      <AutoResizeTextarea onSubmit={mockSubmit} initialValue="Changed prop" />,
+    );
+    expect(textarea.value).toBe('Edited draft');
+  });
+
+  it('keeps the draft when the submit is rejected', async () => {
+    const onSubmit = vi.fn(() => false);
+    const { getByRole } = render(<AutoResizeTextarea onSubmit={onSubmit} />);
+
+    const textarea = getByRole('textbox');
+    fireEvent.change(textarea, { target: { value: 'A question' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false });
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith({ message: 'A question' });
+    });
+    expect(textarea).toHaveValue('A question');
+    expect(trackEvent).not.toHaveBeenCalled();
+  });
+
+  it('does not submit while the chosen assistant is unresolved', () => {
+    const onSubmit = vi.fn();
+    const { getByRole } = render(
+      <AutoResizeTextarea onSubmit={onSubmit} canSubmit={false} />,
+    );
+
+    const textarea = getByRole('textbox');
+    fireEvent.change(textarea, { target: { value: 'A question' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue('A question');
+    expect(getByRole('button', { name: /Send/ })).toBeDisabled();
   });
 });

@@ -1,5 +1,9 @@
 import '@testing-library/jest-dom';
-import { ChatBlockSchema } from '@eeacms/volto-eea-chatbot/ChatBlock/schema';
+import {
+  ChatBlockSchema,
+  getAvailableToolsForAssistants,
+  normalizeAdditionalAssistants,
+} from '@eeacms/volto-eea-chatbot/ChatBlock/schema';
 
 describe('ChatBlockSchema', () => {
   const mockAssistants = [
@@ -304,5 +308,185 @@ describe('ChatBlockSchema', () => {
       ['10', 'Internal Search'],
       ['20', 'EEA Indicators (MCP)'],
     ]);
+  });
+
+  it('includes contextBudgetChars in default fieldset after deepResearch with type number and no default', () => {
+    const schema = ChatBlockSchema({ assistants: mockAssistants, data: {} });
+    const defaultFields = schema.fieldsets[0].fields;
+
+    expect(defaultFields).toContain('contextBudgetChars');
+    expect(defaultFields.indexOf('contextBudgetChars')).toBe(
+      defaultFields.indexOf('deepResearch') + 1,
+    );
+    expect(schema.properties.contextBudgetChars).toBeDefined();
+    expect(schema.properties.contextBudgetChars.type).toBe('number');
+    expect(schema.properties.contextBudgetChars.title).toBe(
+      'Context carry-over limit',
+    );
+    expect(schema.properties.contextBudgetChars.description).toMatch(
+      /site default/i,
+    );
+    expect('default' in schema.properties.contextBudgetChars).toBe(false);
+  });
+
+  it('includes additionalAssistants after assistant as a string array without default excluding the default assistant', () => {
+    const assistants = [
+      { id: 1, name: 'Default Assistant' },
+      { id: 2, name: 'Climate Assistant' },
+      { id: 3, name: 'Water Assistant' },
+    ];
+    const schema = ChatBlockSchema({
+      assistants,
+      data: { assistant: '1' },
+    });
+    const defaultFields = schema.fieldsets[0].fields;
+
+    expect(defaultFields).toContain('additionalAssistants');
+    expect(defaultFields.indexOf('additionalAssistants')).toBe(
+      defaultFields.indexOf('assistant') + 1,
+    );
+
+    const field = schema.properties.additionalAssistants;
+    expect(field).toBeDefined();
+    expect(field.type).toBe('array');
+    expect(field.items.type).toBe('string');
+    expect('default' in field).toBe(false);
+    expect(field.items.choices).toEqual([
+      ['2', 'Climate Assistant'],
+      ['3', 'Water Assistant'],
+    ]);
+    expect(field.description).toMatch(/default assistant/i);
+    expect(field.description).toMatch(/first/i);
+    expect(field.description).toMatch(/order/i);
+  });
+
+  it('computes tool choices from the union of default assistant and additionalAssistants', () => {
+    const assistantsWithTools = [
+      {
+        id: 1,
+        name: 'Assistant 1',
+        tools: [
+          { id: 10, name: 'internal_search', display_name: 'Internal Search' },
+          {
+            id: 20,
+            name: 'shared_mcp',
+            display_name: 'Shared MCP',
+            mcp_server_id: 5,
+          },
+        ],
+      },
+      {
+        id: 2,
+        name: 'Assistant 2',
+        tools: [
+          {
+            id: 20,
+            name: 'shared_mcp',
+            display_name: 'Shared MCP',
+            mcp_server_id: 5,
+          },
+          { id: 30, name: 'web_search', display_name: 'Web Search' },
+          {
+            id: 40,
+            name: 'hidden_tool',
+            display_name: 'Hidden Tool',
+            chat_selectable: false,
+          },
+        ],
+      },
+      {
+        id: 3,
+        name: 'Assistant 3',
+        tools: [{ id: 50, name: 'unselected_tool', display_name: 'Unused' }],
+      },
+    ];
+
+    const schema = ChatBlockSchema({
+      assistants: assistantsWithTools,
+      data: {
+        assistant: '1',
+        additionalAssistants: ['2'],
+        enableToolSelection: true,
+      },
+    });
+
+    expect(schema.properties.allowedTools.choices).toEqual([
+      ['10', 'Internal Search'],
+      ['20', 'Shared MCP (MCP)'],
+      ['30', 'Web Search'],
+    ]);
+    expect(schema.properties.defaultEnabledTools.choices).toEqual([
+      ['10', 'Internal Search'],
+      ['20', 'Shared MCP (MCP)'],
+      ['30', 'Web Search'],
+    ]);
+  });
+});
+
+describe('getAvailableToolsForAssistants', () => {
+  const assistants = [
+    {
+      id: 1,
+      name: 'One',
+      tools: [
+        { id: 10, name: 'search', display_name: 'Search' },
+        {
+          id: 11,
+          name: 'hidden',
+          display_name: 'Hidden',
+          chat_selectable: false,
+        },
+      ],
+    },
+    {
+      id: 2,
+      name: 'Two',
+      tools: [
+        { id: 10, name: 'search', display_name: 'Search' },
+        { id: 20, name: 'charts', display_name: 'Charts' },
+      ],
+    },
+    {
+      id: 3,
+      name: 'Three',
+      tools: [{ id: 30, name: 'maps', display_name: 'Maps' }],
+    },
+  ];
+
+  it('returns the deduplicated union of chat-selectable tools for selected assistants', () => {
+    const tools = getAvailableToolsForAssistants(assistants, ['1', '2']);
+    expect(tools.map((t) => t.id)).toEqual([10, 20]);
+  });
+
+  it('tolerates unknown ids and degrades gracefully when no id matches or assistants is missing', () => {
+    expect(
+      getAvailableToolsForAssistants(assistants, ['1', '999']).map((t) => t.id),
+    ).toEqual([10]);
+
+    expect(
+      getAvailableToolsForAssistants(assistants, ['999']).map((t) => t.id),
+    ).toEqual([10, 20, 30]);
+
+    expect(getAvailableToolsForAssistants(undefined, ['1'])).toEqual([]);
+    expect(getAvailableToolsForAssistants(null, ['1', '2'])).toEqual([]);
+  });
+});
+
+describe('normalizeAdditionalAssistants', () => {
+  it('drops default id, deduplicates, preserves order, and ignores invalid entries', () => {
+    expect(
+      normalizeAdditionalAssistants(
+        ['5', 3, '2', '3', ' 4 ', '', '   ', 'abc', -1, null, undefined, '5'],
+        5,
+      ),
+    ).toEqual(['3', '2', '4']);
+  });
+
+  it('tolerates null, undefined, strings, numbers, and plain objects', () => {
+    expect(normalizeAdditionalAssistants(null, '1')).toEqual([]);
+    expect(normalizeAdditionalAssistants(undefined, '1')).toEqual([]);
+    expect(normalizeAdditionalAssistants('2', '1')).toEqual([]);
+    expect(normalizeAdditionalAssistants(2, '1')).toEqual([]);
+    expect(normalizeAdditionalAssistants({ id: '2' }, '1')).toEqual([]);
   });
 });

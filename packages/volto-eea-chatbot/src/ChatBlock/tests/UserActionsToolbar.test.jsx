@@ -26,7 +26,7 @@ vi.mock(
     );
     return {
       ...actual,
-      shareChatSession: vi.fn().mockResolvedValue(true),
+      shareChatSession: vi.fn().mockResolvedValue({ ok: true, partial: false }),
     };
   },
 );
@@ -245,6 +245,58 @@ describe('UserActionsToolbar', () => {
     const component = renderComponent(props);
     const json = component.toJSON();
     expect(json).toMatchSnapshot();
+  });
+
+  it('does not keep a share notice on a message that is no longer the last answer', async () => {
+    shareChatSession.mockResolvedValueOnce({ ok: true, partial: true });
+
+    const props = {
+      message: { messageId: 1, message: 'First answer' },
+      chatSessionId: 'session-uuid-partial',
+    };
+
+    const { rerender } = renderWithRTL(props);
+    fireEvent.click(
+      screen.getByRole('button', { name: /share conversation/i }),
+    );
+    expect(
+      await screen.findByText(/could not be included in the shared link/i),
+    ).toBeInTheDocument();
+
+    rerender(
+      <Provider store={store}>
+        <MemoryRouter>
+          <UserActionsToolbar
+            {...props}
+            allMessages={[
+              { messageId: 1, type: 'assistant', message: 'First answer' },
+              { messageId: 2, type: 'assistant', message: 'Second answer' },
+            ]}
+          />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      screen.queryByText(/could not be included in the shared link/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it('tells the sharer when the link could not include the whole conversation', async () => {
+    shareChatSession.mockResolvedValueOnce({ ok: true, partial: true });
+
+    renderWithRTL({
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-partial',
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /share conversation/i }),
+    );
+
+    expect(
+      await screen.findByText(/could not be included in the shared link/i),
+    ).toBeInTheDocument();
   });
 
   it('renders Share button when chatSessionId is provided and copies link on click', async () => {

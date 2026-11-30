@@ -196,18 +196,19 @@ describe('chatSessionService', () => {
   });
 
   describe('shareChatSession', () => {
-    it('calls /_da/chat/share-chat-session/:id with POST and returns true on success', async () => {
+    it('calls /_da/chat/share-chat-session/:id with POST and reports success', async () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: true,
         status: 200,
+        json: async () => ({ success: true, published: [] }),
       });
 
-      const success = await shareChatSession(
+      const result = await shareChatSession(
         '46277749-db60-44f2-9de1-c5dca2eb68fa',
         mockFetch as any,
       );
 
-      expect(success).toBe(true);
+      expect(result).toEqual({ ok: true, partial: false });
       expect(mockFetch).toHaveBeenCalledWith(
         '/_da/chat/share-chat-session/46277749-db60-44f2-9de1-c5dca2eb68fa',
         expect.objectContaining({
@@ -217,23 +218,37 @@ describe('chatSessionService', () => {
       );
     });
 
-    it('returns false when response is not ok', async () => {
+    it('reports failure when response is not ok', async () => {
       const mockFetch = vi.fn().mockResolvedValue({
         ok: false,
         status: 404,
+        json: async () => ({}),
       });
 
-      const success = await shareChatSession(
-        'uuid-not-found',
-        mockFetch as any,
-      );
-      expect(success).toBe(false);
+      const result = await shareChatSession('uuid-not-found', mockFetch as any);
+      expect(result).toEqual({ ok: false, partial: false });
     });
 
-    it('returns false on network error', async () => {
+    it('reports failure on network error', async () => {
       const mockFetch = vi.fn().mockRejectedValue(new Error('Network error'));
-      const success = await shareChatSession('uuid-err', mockFetch as any);
-      expect(success).toBe(false);
+      const result = await shareChatSession('uuid-err', mockFetch as any);
+      expect(result).toEqual({ ok: false, partial: false });
+    });
+
+    it('reports partial when an ancestor could not be published', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          chat_session_id: 'uuid-partial',
+          published: ['uuid-partial'],
+          partial: true,
+        }),
+      });
+
+      const result = await shareChatSession('uuid-partial', mockFetch as any);
+      expect(result).toEqual({ ok: true, partial: true });
     });
   });
 

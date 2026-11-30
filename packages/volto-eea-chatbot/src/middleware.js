@@ -55,9 +55,166 @@ let cached_auth_cookie = null;
 let last_fetched = null;
 let maxAge;
 
+const SESSION_UUID_PATTERN =
+  '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+const PARENT_SESSION_TAG_REGEX = new RegExp(
+  `\\[parent:(${SESSION_UUID_PATTERN})\\]\\s*$`,
+);
+const MAX_ANCESTOR_DEPTH = 10;
+
+function stripParentTag(description) {
+  return (description || '').replace(PARENT_SESSION_TAG_REGEX, '').trim();
+}
+
+async function fetchSessionForWalk(sessionId, { onyxUrl, headers, shared }) {
+  const query = shared ? '?is_shared=true' : '';
+  const response = await fetch(
+    `${onyxUrl}/api/chat/get-chat-session/${sessionId}${query}`,
+    { method: 'GET', headers },
+  );
+  return response;
+}
+
+/**
+ * Walks the [parent:] chain from the given session back to its oldest ancestor.
+ *
+ * Returns sessions newest-first together with why the walk stopped. A missing
+ * or private ancestor ends the chain without throwing (the readable suffix is
+ * still usable); a transport or server failure throws, because the caller
+ * cannot tell what it would have been publishing or showing.
+ */
+async function collectSessionChain({
+  startSessionId,
+  onyxUrl,
+  headers,
+  maxDepth = MAX_ANCESTOR_DEPTH,
+  requirePublic = false,
+  seedSession = null,
+}) {
+  const sessions = [];
+  const visited = new Set();
+  let currentId = String(startSessionId).toLowerCase();
+  let depth = 0;
+  let partial = false;
+  let endReason = 'root';
+
+  while (currentId && !visited.has(currentId) && depth <= maxDepth) {
+    visited.add(currentId);
+
+    let data;
+    if (depth === 0 && seedSession) {
+      data = seedSession;
+    } else {
+      const response = await fetchSessionForWalk(currentId, {
+        onyxUrl,
+        headers,
+        shared: requirePublic,
+      });
+
+      // Only a missing session ends a chain quietly. Anything else is a failure
+      // the caller must not mistake for "there is nothing more to show".
+      if (!response.ok) {
+        if (response.status === 404) {
+          if (depth === 0) {
+            return { sessions, partial: false, endReason: 'not_found' };
+          }
+          partial = true;
+          endReason = 'unreachable';
+          break;
+        }
+        throw new Error(
+          `Chain walk failed for ${currentId}: ${response.status}`,
+        );
+      }
+
+      data = await response.json();
+    }
+    if (requirePublic && data?.shared_status !== 'public') {
+      partial = true;
+      endReason = 'private';
+      break;
+    }
+
+    sessions.push({ id: data?.chat_session_id || currentId, data });
+
+    const match = (data?.description || '').match(PARENT_SESSION_TAG_REGEX);
+    if (!match) {
+      endReason = 'root';
+      break;
+    }
+
+    if (depth + 1 > maxDepth) {
+      partial = true;
+      endReason = 'depth';
+      break;
+    }
+
+    depth += 1;
+    currentId = match[1].toLowerCase();
+  }
+
+  return { sessions, partial, endReason };
+}
+
+function mapMessages(msgs, owningSessionId) {
+  return (msgs || []).map((msg) => ({
+    message_id: msg.message_id,
+    parent_message: msg.parent_message,
+    latest_child_message: msg.latest_child_message,
+    message: msg.message,
+    message_type: msg.message_type,
+    context_docs: msg.context_docs,
+    citations: msg.citations,
+    time_sent: msg.time_sent,
+    files: msg.files,
+    chat_session_id: owningSessionId,
+  }));
+}
+
+async function publishSession(sessionId, { onyxUrl, headers }) {
+  const response = await fetch(
+    `${onyxUrl}/api/chat/chat-session/${sessionId}`,
+    {
+      method: 'PATCH',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sharing_status: 'public' }),
+    },
+  );
+
+  if (!response.ok) {
+    const error = new Error(
+      `Failed to publish session ${sessionId}: ${response.status}`,
+    );
+    error.status = response.status;
+    throw error;
+  }
+}
+
 const MSG_INVALID_CONFIGURATION = 'Invalid configuration: missing ONYX api key';
 const MSG_FETCH_COOKIE = 'Error while fetching authentication cookie';
 const MSG_ERROR_REQUEST = 'Error in processing request to Onyx';
+
+// Server-side ceiling for the carried conversation. The client already bounds
+// it, but the proxy forwards bodies verbatim, so a direct caller must not be
+// able to hand Onyx an arbitrarily large synthetic context.
+const MAX_ADDITIONAL_CONTEXT_CHARS = 2000000;
+
+function capAdditionalContext(body) {
+  if (
+    !body ||
+    typeof body.additional_context !== 'string' ||
+    body.additional_context.length <= MAX_ADDITIONAL_CONTEXT_CHARS
+  ) {
+    return body;
+  }
+
+  return {
+    ...body,
+    additional_context: body.additional_context.slice(
+      -MAX_ADDITIONAL_CONTEXT_CHARS,
+    ),
+  };
+}
 
 async function get_login_cookie(username, password) {
   const url = `${process.env.ONYX_URL}/api/auth/login`;
@@ -225,7 +382,7 @@ async function send_onyx_request(
   };
 
   if (req.body && req.method === 'POST') {
-    options.body = JSON.stringify(req.body);
+    options.body = JSON.stringify(capAdditionalContext(req.body));
   }
 
   // console.log('[Middleware] Sending request to Onyx:', {
@@ -258,7 +415,8 @@ async function send_onyx_request(
     return;
   }
 
-  // Intercept share-chat-session to promote an existing session to public in Onyx
+  // Intercept share-chat-session: publish the whole chain, oldest ancestor first,
+  // so a shared link shows what the visitor saw rather than only its last turn.
   if (url.includes('/chat/share-chat-session/')) {
     const sessionMatch = url.match(
       /\/chat\/share-chat-session\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/,
@@ -273,48 +431,63 @@ async function send_onyx_request(
     }
 
     try {
-      const patchUrl = `${process.env.ONYX_URL || ''}/api/chat/chat-session/${chatSessionId}`;
-      const patchOptions = {
-        method: 'PATCH',
-        headers: {
-          ...headers,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ sharing_status: 'public' }),
-      };
-      const patchRes = await fetch(patchUrl, patchOptions);
+      const chain = await collectSessionChain({
+        startSessionId: chatSessionId,
+        onyxUrl: process.env.ONYX_URL || '',
+        headers,
+      });
 
-      if (patchRes.ok) {
-        res.status(200);
+      if (chain.sessions.length === 0) {
+        const notFound = chain.endReason === 'not_found';
+        res.status(notFound ? 404 : 502);
         res.set('Content-Type', 'application/json');
         res.send(
-          JSON.stringify({ success: true, chat_session_id: chatSessionId }),
+          JSON.stringify({
+            error: notFound ? 'Conversation not found' : 'Chain unreadable',
+          }),
         );
         return;
       }
 
-      res.status(patchRes.status);
+      const oldestFirst = [...chain.sessions].reverse();
+      const published = [];
+
+      for (const session of oldestFirst) {
+        if (session.data?.shared_status !== 'public') {
+          await publishSession(session.id, {
+            onyxUrl: process.env.ONYX_URL || '',
+            headers,
+          });
+          published.push(session.id);
+        }
+      }
+
+      res.status(200);
       res.set('Content-Type', 'application/json');
       res.send(
         JSON.stringify({
-          error: `Failed to share conversation: ${patchRes.statusText || patchRes.status}`,
+          success: true,
+          chat_session_id: chatSessionId,
+          published,
+          ...(chain.partial ? { partial: true } : {}),
         }),
       );
       return;
     } catch (err) {
       log(`Error sharing session ${chatSessionId}:`, err);
-      res.status(500);
+      res.status(502);
       res.set('Content-Type', 'application/json');
       res.send(
         JSON.stringify({
-          error: 'Internal server error while sharing session',
+          error: 'Failed to share the whole conversation',
         }),
       );
       return;
     }
   }
 
-  // Intercept get-chat-session to enforce public shared_status, stitch chained parents, and sanitize data
+  // Intercept get-chat-session to enforce public shared_status, stitch the public
+  // ancestor chain and label each message with the session that owns it.
   if (url.includes('/chat/get-chat-session/')) {
     try {
       log(`Fetching ${url}`);
@@ -333,72 +506,42 @@ async function send_onyx_request(
           return;
         }
 
-        const PARENT_SESSION_TAG_REGEX =
-          /\[parent:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\]\s*$/;
-
-        const mapMessages = (msgs) =>
-          (msgs || []).map((msg) => ({
-            message_id: msg.message_id,
-            parent_message: msg.parent_message,
-            latest_child_message: msg.latest_child_message,
-            message: msg.message,
-            message_type: msg.message_type,
-            context_docs: msg.context_docs,
-            citations: msg.citations,
-            time_sent: msg.time_sent,
-            files: msg.files,
-          }));
-
-        let compositeMessages = mapMessages(sessionData.messages);
-        let currentDesc = sessionData.description || '';
-        let match = currentDesc.match(PARENT_SESSION_TAG_REGEX);
-        const visitedSessionIds = new Set([
-          String(sessionData.chat_session_id).toLowerCase(),
-        ]);
-        const MAX_ANCESTOR_DEPTH = 10;
-        let depth = 0;
-
-        while (match && depth < MAX_ANCESTOR_DEPTH) {
-          depth++;
-          const parentId = match[1].toLowerCase();
-          if (visitedSessionIds.has(parentId)) {
-            break;
-          }
-          visitedSessionIds.add(parentId);
-
-          const parentUrl = `${process.env.ONYX_URL || ''}/api/chat/get-chat-session/${parentId}?is_shared=true`;
-          try {
-            log(`Fetching parent session ${parentId}`);
-            const parentRes = await fetch(parentUrl, options);
-            if (parentRes.status === 200) {
-              const parentData = await parentRes.json();
-              if (parentData?.shared_status === 'public') {
-                const parentMessages = mapMessages(parentData.messages);
-                compositeMessages = [...parentMessages, ...compositeMessages];
-                currentDesc = parentData.description || '';
-                match = currentDesc.match(PARENT_SESSION_TAG_REGEX);
-              } else {
-                break;
-              }
-            } else {
-              break;
-            }
-          } catch (ancestorErr) {
-            log(`Error fetching parent session ${parentId}:`, ancestorErr);
-            break;
-          }
+        let chain;
+        try {
+          chain = await collectSessionChain({
+            startSessionId: sessionData.chat_session_id,
+            onyxUrl: process.env.ONYX_URL || '',
+            headers,
+            requirePublic: true,
+            seedSession: sessionData,
+          });
+        } catch (chainError) {
+          log('Error walking the shared conversation chain:', chainError);
+          // The newest session is readable, so serve it rather than fail, and
+          // say that earlier messages are missing.
+          chain = {
+            sessions: [{ id: sessionData.chat_session_id, data: sessionData }],
+            partial: true,
+            endReason: 'unreachable',
+          };
         }
 
-        const cleanDescription = (sessionData.description || '')
-          .replace(PARENT_SESSION_TAG_REGEX, '')
-          .trim();
+        const oldestFirst = [...chain.sessions].reverse();
+        const compositeMessages = oldestFirst.reduce(
+          (acc, session) => [
+            ...acc,
+            ...mapMessages(session.data?.messages, session.id),
+          ],
+          [],
+        );
 
         const sanitized = {
           chat_session_id: sessionData.chat_session_id,
-          description: cleanDescription,
+          description: stripParentTag(sessionData.description),
           persona_id: sessionData.persona_id,
           persona_name: sessionData.persona_name,
           messages: compositeMessages,
+          ...(chain.partial ? { partial: true } : {}),
         };
 
         res.set('Content-Type', 'application/json');

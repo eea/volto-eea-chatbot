@@ -2,6 +2,12 @@ import {
   DEFAULT_SEED_QUESTIONS_COUNT,
   DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
 } from './utils/seedQuestions';
+import {
+  normalizeAdditionalAssistants,
+  parseAssistantId,
+} from './utils/assistantSelection';
+
+export { normalizeAdditionalAssistants };
 
 // Schema for ChatBlock
 const ScoreRangeSchema = {
@@ -62,43 +68,75 @@ const ScoreRangeSchema = {
     },
   },
 };
+export function getAvailableToolsForAssistants(assistants, selectedIds = []) {
+  if (!Array.isArray(assistants)) {
+    return [];
+  }
+
+  const normalizedIds = Array.isArray(selectedIds)
+    ? selectedIds
+        .filter((id) => id !== undefined && id !== null && id !== '')
+        .map((id) => id.toString())
+    : [];
+
+  const matchedWithTools = [];
+  const seenAssistantIds = new Set();
+  normalizedIds.forEach((id) => {
+    if (seenAssistantIds.has(id)) {
+      return;
+    }
+    const match = assistants.find((a) => a?.id?.toString() === id);
+    if (match && Array.isArray(match.tools)) {
+      seenAssistantIds.add(id);
+      matchedWithTools.push(match);
+    }
+  });
+
+  const sourceAssistants =
+    matchedWithTools.length > 0 ? matchedWithTools : assistants;
+
+  const seenToolIds = new Set();
+  const tools = [];
+  sourceAssistants.forEach((assistant) => {
+    (Array.isArray(assistant?.tools) ? assistant.tools : []).forEach((tool) => {
+      if (tool && tool.chat_selectable !== false && !seenToolIds.has(tool.id)) {
+        seenToolIds.add(tool.id);
+        tools.push(tool);
+      }
+    });
+  });
+
+  return tools;
+}
+
 export function ChatBlockSchema({ assistants, data = {} }) {
   const assistantChoices = () =>
     Array.isArray(assistants)
       ? assistants.map(({ id, name }) => [id.toString(), name])
       : [];
 
-  const selectedAssistant = Array.isArray(assistants)
-    ? assistants.find((a) => a.id?.toString() === data.assistant?.toString())
-    : null;
+  const defaultAssistantId = parseAssistantId(data.assistant);
 
-  const getAvailableTools = () => {
-    if (selectedAssistant?.tools && Array.isArray(selectedAssistant.tools)) {
-      return selectedAssistant.tools.filter((t) => t.chat_selectable !== false);
-    }
-    if (Array.isArray(assistants)) {
-      const seen = new Set();
-      const tools = [];
-      assistants.forEach((a) => {
-        (a.tools || []).forEach((t) => {
-          if (t.chat_selectable !== false && !seen.has(t.id)) {
-            seen.add(t.id);
-            tools.push(t);
-          }
-        });
-      });
-      return tools;
-    }
-    return [];
-  };
+  const additionalAssistantChoices = () =>
+    assistantChoices().filter(([id]) => id !== defaultAssistantId);
+
+  const selectedAssistantIds = [
+    data.assistant,
+    ...normalizeAdditionalAssistants(
+      data.additionalAssistants,
+      defaultAssistantId,
+    ),
+  ];
 
   const toolChoices = () =>
-    getAvailableTools().map((t) => [
-      t.id.toString(),
-      t.mcp_server_id
-        ? `${t.display_name || t.name} (MCP)`
-        : t.display_name || t.name,
-    ]);
+    getAvailableToolsForAssistants(assistants, selectedAssistantIds).map(
+      (t) => [
+        t.id.toString(),
+        t.mcp_server_id
+          ? `${t.display_name || t.name} (MCP)`
+          : t.display_name || t.name,
+      ],
+    );
 
   return {
     title: 'Chatbot',
@@ -109,6 +147,7 @@ export function ChatBlockSchema({ assistants, data = {} }) {
         fields: [
           'chatTitle',
           'assistant',
+          'additionalAssistants',
           'qgenAsistantId',
           'placeholderPrompt',
           'height',
@@ -128,6 +167,7 @@ export function ChatBlockSchema({ assistants, data = {} }) {
           'starterPromptsPosition',
           'enableQgen',
           'deepResearch',
+          'contextBudgetChars',
           'enableShowTotalFailMessage',
           ...(data.enableShowTotalFailMessage ? ['totalFailMessage'] : []),
           'qualityCheck',
@@ -208,9 +248,25 @@ export function ChatBlockSchema({ assistants, data = {} }) {
           ['user_off', 'User choice, off by default'],
         ],
       },
+      contextBudgetChars: {
+        title: 'Context carry-over limit',
+        type: 'number',
+        description:
+          'Maximum number of characters of earlier conversation carried into a new session when continuing a shared conversation or switching assistant. Leave empty to use the site default.',
+      },
       assistant: {
         title: 'Assistant',
         choices: assistantChoices(),
+      },
+      additionalAssistants: {
+        title: 'Additional assistants',
+        description:
+          'Select additional assistants visitors can switch to. The default assistant is always offered and comes first; these are offered after it in this order.',
+        type: 'array',
+        items: {
+          type: 'string',
+          choices: additionalAssistantChoices(),
+        },
       },
       qgenAsistantId: {
         title: 'QAssistant',

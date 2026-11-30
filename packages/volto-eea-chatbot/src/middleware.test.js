@@ -180,12 +180,31 @@ describe('src/middleware', () => {
 
     const lastCall = nodeFetch.mock.calls[nodeFetch.mock.calls.length - 1];
     expect(lastCall[1].body).toBeUndefined();
+    expect(nodeFetch).toHaveBeenCalledTimes(1);
+    expect(nodeFetch.__mockPipe).toHaveBeenCalledWith(res);
   });
 
   // Express defaults to 200 when the proxy never sets a status, so every Onyx
   // error reached the browser as a success. The evidence client cannot tell a
   // missing chunk from a found one (or a gateway throttle from a response) unless
   // the upstream status survives the proxy.
+  it('caps an oversized carried context before forwarding it', async () => {
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://localhost:3000';
+    req.url = '/_da/chat/send-chat-message';
+    req.method = 'POST';
+    req.body = {
+      message: 'hello',
+      additional_context: 'x'.repeat(2000005),
+    };
+
+    await middleware(req, res, next);
+
+    const forwarded = JSON.parse(nodeFetch.mock.calls[0][1].body);
+    expect(forwarded.additional_context).toHaveLength(2000000);
+    expect(forwarded.message).toBe('hello');
+  });
+
   it('propagates an upstream 404 instead of flattening it to 200', async () => {
     process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
     process.env.ONYX_URL = 'http://localhost:3000';
@@ -312,6 +331,7 @@ describe('src/middleware', () => {
     nodeFetch.mockImplementation(async (url, opts) => {
       if (url.includes('/chat/create-chat-session')) {
         return {
+          ok: true,
           status: 200,
           headers: { get: () => 'application/json' },
           body: {
@@ -345,31 +365,275 @@ describe('src/middleware', () => {
     req.method = 'POST';
     req.body = undefined;
 
-    let patchMethod = null;
-    let patchBody = null;
+    const calls = [];
 
     nodeFetch.mockImplementation(async (url, opts) => {
-      if (
-        url.includes('/chat/chat-session/46277749-db60-44f2-9de1-c5dca2eb68fa')
-      ) {
-        patchMethod = opts.method;
-        patchBody = JSON.parse(opts.body);
-        return { ok: true, status: 200 };
+      calls.push({ url, method: opts.method, body: opts.body });
+      if (url.includes('/api/chat/get-chat-session/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            chat_session_id: '46277749-db60-44f2-9de1-c5dca2eb68fa',
+            description: 'A conversation',
+            shared_status: 'private',
+            messages: [],
+          }),
+        };
       }
-      return { ok: false, status: 404 };
+      return { ok: true, status: 200 };
     });
 
     await middleware(req, res, next);
 
-    expect(patchMethod).toBe('PATCH');
-    expect(patchBody).toEqual({ sharing_status: 'public' });
+    const patch = calls.find((call) => call.method === 'PATCH');
+    expect(patch.url).toContain(
+      '/chat/chat-session/46277749-db60-44f2-9de1-c5dca2eb68fa',
+    );
+    expect(JSON.parse(patch.body)).toEqual({ sharing_status: 'public' });
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.send).toHaveBeenCalledWith(
       JSON.stringify({
         success: true,
         chat_session_id: '46277749-db60-44f2-9de1-c5dca2eb68fa',
+        published: ['46277749-db60-44f2-9de1-c5dca2eb68fa'],
       }),
     );
+  });
+
+  it('publishes ancestors oldest first and the shared session last', async () => {
+    delete process.env.MOCK_LLM_FILE_PATH;
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://onyx.test';
+
+    const child = '33333333-3333-4333-8333-333333333333';
+    const parent = '22222222-2222-4222-8222-222222222222';
+    const grandparent = '11111111-1111-4111-8111-111111111111';
+
+    req.url = `/_da/chat/share-chat-session/${child}`;
+    req.method = 'POST';
+    req.body = undefined;
+
+    const published = [];
+    nodeFetch.mockImplementation(async (url, opts) => {
+      if (opts.method === 'PATCH') {
+        published.push(url.split('/chat-session/')[1]);
+        return { ok: true, status: 200 };
+      }
+      const descriptions = {
+        [child]: `Follow-up [parent:${parent}]`,
+        [parent]: `Middle [parent:${grandparent}]`,
+        [grandparent]: 'Root conversation',
+      };
+      const id = Object.keys(descriptions).find((key) => url.includes(key));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          chat_session_id: id,
+          description: descriptions[id],
+          shared_status: 'private',
+          messages: [],
+        }),
+      };
+    });
+
+    await middleware(req, res, next);
+
+    expect(published).toEqual([grandparent, parent, child]);
+    expect(res.send).toHaveBeenCalledWith(
+      expect.stringContaining('"success":true'),
+    );
+  });
+
+  it('publishes the readable suffix when an ancestor is gone', async () => {
+    delete process.env.MOCK_LLM_FILE_PATH;
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://onyx.test';
+
+    const child = '44444444-4444-4444-8444-444444444444';
+    const missing = '55555555-5555-4555-8555-555555555555';
+
+    req.url = `/_da/chat/share-chat-session/${child}`;
+    req.method = 'POST';
+    req.body = undefined;
+
+    const published = [];
+    nodeFetch.mockImplementation(async (url, opts) => {
+      if (opts.method === 'PATCH') {
+        published.push(url.split('/chat-session/')[1]);
+        return { ok: true, status: 200 };
+      }
+      if (url.includes(missing)) {
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          chat_session_id: child,
+          description: `Follow-up [parent:${missing}]`,
+          shared_status: 'private',
+          messages: [],
+        }),
+      };
+    });
+
+    await middleware(req, res, next);
+
+    expect(published).toEqual([child]);
+    expect(res.send).toHaveBeenCalledWith(
+      expect.stringContaining('"partial":true'),
+    );
+  });
+
+  it('publishes nothing and fails when a publish call fails', async () => {
+    delete process.env.MOCK_LLM_FILE_PATH;
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://onyx.test';
+
+    const child = '66666666-6666-4666-8666-666666666666';
+    const parent = '77777777-7777-4777-8777-777777777777';
+
+    req.url = `/_da/chat/share-chat-session/${child}`;
+    req.method = 'POST';
+    req.body = undefined;
+
+    const published = [];
+    nodeFetch.mockImplementation(async (url, opts) => {
+      if (opts.method === 'PATCH') {
+        if (url.includes(child)) {
+          return { ok: false, status: 500 };
+        }
+        published.push(url.split('/chat-session/')[1]);
+        return { ok: true, status: 200 };
+      }
+      const descriptions = {
+        [child]: `Follow-up [parent:${parent}]`,
+        [parent]: 'Root conversation',
+      };
+      const id = Object.keys(descriptions).find((key) => url.includes(key));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          chat_session_id: id,
+          description: descriptions[id],
+          shared_status: 'private',
+          messages: [],
+        }),
+      };
+    });
+
+    await middleware(req, res, next);
+
+    // The ancestor was published before the failure, but the shared session
+    // never became public, so no link can show a broken chain.
+    expect(published).toEqual([parent]);
+    expect(res.status).toHaveBeenCalledWith(502);
+  });
+
+  it('aborts a publish walk on a server error instead of sharing a suffix', async () => {
+    delete process.env.MOCK_LLM_FILE_PATH;
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://onyx.test';
+
+    const child = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const parent = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    req.url = `/_da/chat/share-chat-session/${child}`;
+    req.method = 'POST';
+    req.body = undefined;
+
+    const published = [];
+    nodeFetch.mockImplementation(async (url, opts) => {
+      if (opts.method === 'PATCH') {
+        published.push(url.split('/chat-session/')[1]);
+        return { ok: true, status: 200 };
+      }
+      if (url.includes(parent)) {
+        return { ok: false, status: 503, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          chat_session_id: child,
+          description: `Follow-up [parent:${parent}]`,
+          shared_status: 'private',
+          messages: [],
+        }),
+      };
+    });
+
+    await middleware(req, res, next);
+
+    expect(published).toEqual([]);
+    expect(res.status).toHaveBeenCalledWith(502);
+  });
+
+  it('answers 404 when the shared session no longer exists', async () => {
+    delete process.env.MOCK_LLM_FILE_PATH;
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://onyx.test';
+
+    req.url =
+      '/_da/chat/share-chat-session/cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    req.method = 'POST';
+    req.body = undefined;
+
+    nodeFetch.mockImplementation(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }));
+
+    await middleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
+  it('labels each stitched message with the session that owns it', async () => {
+    delete process.env.MOCK_LLM_FILE_PATH;
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://onyx.test';
+
+    const child = '88888888-8888-4888-8888-888888888888';
+    const parent = '99999999-9999-4999-8999-999999999999';
+
+    req.url = `/_da/chat/get-chat-session/${child}`;
+    req.method = 'GET';
+
+    nodeFetch.mockImplementation(async (url) => {
+      const isParent = url.includes(parent);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          chat_session_id: isParent ? parent : child,
+          description: isParent
+            ? 'Root conversation'
+            : `Follow-up [parent:${parent}]`,
+          shared_status: 'public',
+          messages: [
+            {
+              message_id: isParent ? 1 : 2,
+              message_type: 'user',
+              message: isParent ? 'First' : 'Second',
+            },
+          ],
+        }),
+      };
+    });
+
+    await middleware(req, res, next);
+
+    const payload = JSON.parse(res.send.mock.calls.at(-1)[0]);
+    expect(payload.messages.map((m) => m.chat_session_id)).toEqual([
+      parent,
+      child,
+    ]);
+    expect(payload.partial).toBeUndefined();
   });
 
   it('enforces ?is_shared=true and returns sanitized public chat session', async () => {
@@ -472,6 +736,7 @@ describe('src/middleware', () => {
     nodeFetch.mockImplementation(async (url) => {
       if (url.includes(childSessionId)) {
         return {
+          ok: true,
           status: 200,
           headers: { get: () => 'application/json' },
           json: () =>
@@ -497,6 +762,7 @@ describe('src/middleware', () => {
       }
       if (url.includes(parentSessionId)) {
         return {
+          ok: true,
           status: 200,
           headers: { get: () => 'application/json' },
           json: () =>
@@ -554,6 +820,7 @@ describe('src/middleware', () => {
     nodeFetch.mockImplementation(async (url) => {
       if (url.includes(childSessionId)) {
         return {
+          ok: true,
           status: 200,
           headers: { get: () => 'application/json' },
           json: () =>
@@ -574,6 +841,7 @@ describe('src/middleware', () => {
       }
       if (url.includes(privateParentId)) {
         return {
+          ok: true,
           status: 200,
           headers: { get: () => 'application/json' },
           json: () =>
@@ -609,6 +877,7 @@ describe('src/middleware', () => {
     nodeFetch.mockImplementation(async (url) => {
       if (url.includes(sessionA)) {
         return {
+          ok: true,
           status: 200,
           headers: { get: () => 'application/json' },
           json: () =>
@@ -623,6 +892,7 @@ describe('src/middleware', () => {
       }
       if (url.includes(sessionB)) {
         return {
+          ok: true,
           status: 200,
           headers: { get: () => 'application/json' },
           json: () =>

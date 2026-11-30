@@ -66,9 +66,10 @@ function stripParentTag(description) {
   return (description || '').replace(PARENT_SESSION_TAG_REGEX, '').trim();
 }
 
-async function fetchSessionForWalk(sessionId, { onyxUrl, headers }) {
+async function fetchSessionForWalk(sessionId, { onyxUrl, headers, shared }) {
+  const query = shared ? '?is_shared=true' : '';
   const response = await fetch(
-    `${onyxUrl}/api/chat/get-chat-session/${sessionId}`,
+    `${onyxUrl}/api/chat/get-chat-session/${sessionId}${query}`,
     { method: 'GET', headers },
   );
   return response;
@@ -88,6 +89,7 @@ async function collectSessionChain({
   headers,
   maxDepth = MAX_ANCESTOR_DEPTH,
   requirePublic = false,
+  seedSession = null,
 }) {
   const sessions = [];
   const visited = new Set();
@@ -99,23 +101,34 @@ async function collectSessionChain({
   while (currentId && !visited.has(currentId) && depth <= maxDepth) {
     visited.add(currentId);
 
-    let response;
-    try {
-      response = await fetchSessionForWalk(currentId, { onyxUrl, headers });
-    } catch (error) {
-      throw error;
-    }
+    let data;
+    if (depth === 0 && seedSession) {
+      data = seedSession;
+    } else {
+      const response = await fetchSessionForWalk(currentId, {
+        onyxUrl,
+        headers,
+        shared: requirePublic,
+      });
 
-    if (!response.ok) {
-      if (depth === 0) {
-        return { sessions, partial: false, endReason: 'unreadable' };
+      // Only a missing session ends a chain quietly. Anything else is a failure
+      // the caller must not mistake for "there is nothing more to show".
+      if (!response.ok) {
+        if (response.status === 404) {
+          if (depth === 0) {
+            return { sessions, partial: false, endReason: 'not_found' };
+          }
+          partial = true;
+          endReason = 'unreachable';
+          break;
+        }
+        throw new Error(
+          `Chain walk failed for ${currentId}: ${response.status}`,
+        );
       }
-      partial = true;
-      endReason = 'unreachable';
-      break;
-    }
 
-    const data = await response.json();
+      data = await response.json();
+    }
     if (requirePublic && data?.shared_status !== 'public') {
       partial = true;
       endReason = 'private';
@@ -425,9 +438,14 @@ async function send_onyx_request(
       });
 
       if (chain.sessions.length === 0) {
-        res.status(502);
+        const notFound = chain.endReason === 'not_found';
+        res.status(notFound ? 404 : 502);
         res.set('Content-Type', 'application/json');
-        res.send(JSON.stringify({ error: 'Conversation not found' }));
+        res.send(
+          JSON.stringify({
+            error: notFound ? 'Conversation not found' : 'Chain unreadable',
+          }),
+        );
         return;
       }
 
@@ -495,6 +513,7 @@ async function send_onyx_request(
             onyxUrl: process.env.ONYX_URL || '',
             headers,
             requirePublic: true,
+            seedSession: sessionData,
           });
         } catch (chainError) {
           log('Error walking the shared conversation chain:', chainError);

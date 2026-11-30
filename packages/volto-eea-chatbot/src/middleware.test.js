@@ -533,6 +533,66 @@ describe('src/middleware', () => {
     expect(res.status).toHaveBeenCalledWith(502);
   });
 
+  it('aborts a publish walk on a server error instead of sharing a suffix', async () => {
+    delete process.env.MOCK_LLM_FILE_PATH;
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://onyx.test';
+
+    const child = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const parent = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+    req.url = `/_da/chat/share-chat-session/${child}`;
+    req.method = 'POST';
+    req.body = undefined;
+
+    const published = [];
+    nodeFetch.mockImplementation(async (url, opts) => {
+      if (opts.method === 'PATCH') {
+        published.push(url.split('/chat-session/')[1]);
+        return { ok: true, status: 200 };
+      }
+      if (url.includes(parent)) {
+        return { ok: false, status: 503, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          chat_session_id: child,
+          description: `Follow-up [parent:${parent}]`,
+          shared_status: 'private',
+          messages: [],
+        }),
+      };
+    });
+
+    await middleware(req, res, next);
+
+    expect(published).toEqual([]);
+    expect(res.status).toHaveBeenCalledWith(502);
+  });
+
+  it('answers 404 when the shared session no longer exists', async () => {
+    delete process.env.MOCK_LLM_FILE_PATH;
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://onyx.test';
+
+    req.url =
+      '/_da/chat/share-chat-session/cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    req.method = 'POST';
+    req.body = undefined;
+
+    nodeFetch.mockImplementation(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }));
+
+    await middleware(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
   it('labels each stitched message with the session that owns it', async () => {
     delete process.env.MOCK_LLM_FILE_PATH;
     process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow

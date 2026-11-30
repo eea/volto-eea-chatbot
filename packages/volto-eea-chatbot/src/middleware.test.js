@@ -180,6 +180,8 @@ describe('src/middleware', () => {
 
     const lastCall = nodeFetch.mock.calls[nodeFetch.mock.calls.length - 1];
     expect(lastCall[1].body).toBeUndefined();
+    expect(nodeFetch).toHaveBeenCalledTimes(1);
+    expect(nodeFetch.__mockPipe).toHaveBeenCalledWith(res);
   });
 
   // Express defaults to 200 when the proxy never sets a status, so every Onyx

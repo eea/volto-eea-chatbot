@@ -2,6 +2,12 @@ import {
   DEFAULT_SEED_QUESTIONS_COUNT,
   DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
 } from './utils/seedQuestions';
+import {
+  normalizeAdditionalAssistants,
+  parseAssistantId,
+} from './utils/assistantSelection';
+
+export { normalizeAdditionalAssistants };
 
 // Schema for ChatBlock
 const ScoreRangeSchema = {
@@ -62,35 +68,6 @@ const ScoreRangeSchema = {
     },
   },
 };
-function parseAssistantId(value) {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value !== 'number' && typeof value !== 'string') {
-    return null;
-  }
-  const trimmed = String(value).trim();
-  return /^\d+$/.test(trimmed) ? trimmed : null;
-}
-
-export function normalizeAdditionalAssistants(value, defaultAssistantId) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  const defaultId = parseAssistantId(defaultAssistantId);
-  const seen = new Set();
-  const result = [];
-  for (const entry of value) {
-    const id = parseAssistantId(entry);
-    if (!id || id === defaultId || seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    result.push(id);
-  }
-  return result;
-}
-
 export function getAvailableToolsForAssistants(assistants, selectedIds = []) {
   if (!Array.isArray(assistants)) {
     return [];

@@ -4,6 +4,12 @@ import { parse } from 'qs';
 import withOnyxData from './hocs/withOnyxData';
 import { ChatWindow } from './chat';
 import { getChatVariation } from './variations';
+import {
+  getAvailableAssistantIds,
+  getOtherAssistantIds,
+  getUnofferedAssistantQuery,
+  resolveInitialAssistantId,
+} from './utils/assistantSelection';
 
 function ChatBlockView(props) {
   const { id, assistantData, data, isEditMode, location } = props;
@@ -12,6 +18,35 @@ function ChatBlockView(props) {
     () => parse(location?.search.replace('?', '')) || {},
     [location],
   );
+
+  const otherAssistantsIds = useMemo(() => getOtherAssistantIds(data), [data]);
+  const availableAssistantIds = useMemo(
+    () => getAvailableAssistantIds(data),
+    [data],
+  );
+  const initialAssistantId = useMemo(
+    () =>
+      resolveInitialAssistantId({
+        data,
+        search: location?.search,
+        isEditMode,
+      }),
+    [data, location?.search, isEditMode],
+  );
+
+  useEffect(() => {
+    const unoffered = getUnofferedAssistantQuery({
+      data,
+      search: location?.search,
+      isEditMode,
+    });
+    if (unoffered && process.env.NODE_ENV !== 'production') {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `Ignoring ?assistant=${unoffered}: not among the configured assistants`,
+      );
+    }
+  }, [data, location?.search, isEditMode]);
 
   const isPlaywrightTest = query.playwright === 'yes';
   const initialQuery = query.query || null;
@@ -41,6 +76,9 @@ function ChatBlockView(props) {
       initialQuery={initialQuery}
       initialDeepResearch={initialDeepResearch}
       initialChatSessionId={initialChatSessionId}
+      otherAssistantsIds={otherAssistantsIds}
+      availableAssistantIds={availableAssistantIds}
+      initialAssistantId={initialAssistantId}
       {...data}
     />
   ) : (
@@ -48,10 +86,18 @@ function ChatBlockView(props) {
   );
 }
 
-export default withOnyxData((props) => [
-  'assistantData',
-  typeof props.data?.assistant !== 'undefined'
-    ? superagent.get(`/_da/persona/${props.data.assistant}`).type('json')
-    : null,
-  props.data?.assistant,
-])(ChatBlockView);
+export default withOnyxData((props) => {
+  const initialAssistantId = resolveInitialAssistantId({
+    data: props.data,
+    search: props.location?.search,
+    isEditMode: props.isEditMode,
+  });
+
+  return [
+    'assistantData',
+    initialAssistantId
+      ? superagent.get(`/_da/persona/${initialAssistantId}`).type('json')
+      : null,
+    initialAssistantId,
+  ];
+})(ChatBlockView);

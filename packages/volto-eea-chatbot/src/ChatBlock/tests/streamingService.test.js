@@ -514,6 +514,63 @@ describe('sendMessage', async () => {
     const body = JSON.parse(global.fetch.mock.calls[0][1].body);
     expect(body.additional_context).toBe('Previous turn summary');
   });
+
+  it('sets llm_override to null in v3 payload when neither temperature nor modelVersion is supplied', async () => {
+    const chunk = JSON.stringify({
+      ind: 1,
+      obj: { type: 'stop' },
+    });
+    global.fetch.mockResolvedValue(makeStreamResponse([chunk]));
+
+    // eslint-disable-next-line no-unused-vars
+    for await (const _ of sendMessage({
+      message: 'default model',
+      chatSessionId: 'session-1',
+      parentMessageId: null,
+      regenerate: false,
+      filters: null,
+      selectedDocumentIds: [],
+      onyxVersion: '3',
+    })) {
+      // consume
+    }
+
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.llm_override).toBeNull();
+    expect('llm_overrides' in body).toBe(false);
+  });
+
+  it('includes llm_override in v3 payload when temperature or modelVersion is supplied', async () => {
+    const chunk = JSON.stringify({
+      ind: 1,
+      obj: { type: 'stop' },
+    });
+    global.fetch.mockResolvedValue(makeStreamResponse([chunk]));
+
+    // eslint-disable-next-line no-unused-vars
+    for await (const _ of sendMessage({
+      message: 'override model',
+      chatSessionId: 'session-1',
+      parentMessageId: null,
+      regenerate: false,
+      filters: null,
+      selectedDocumentIds: [],
+      onyxVersion: '3',
+      temperature: 0.7,
+      modelProvider: 'litellm',
+      modelVersion: 'gpt-4',
+    })) {
+      // consume
+    }
+
+    const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(body.llm_override).toEqual({
+      temperature: 0.7,
+      model_provider: 'litellm',
+      model_version: 'gpt-4',
+    });
+    expect('llm_overrides' in body).toBe(false);
+  });
 });
 
 // ── regenerateMessage ──────────────────────────────────────────────────

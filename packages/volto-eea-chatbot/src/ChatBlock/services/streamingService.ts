@@ -163,17 +163,16 @@ function buildPayloadV3(params: SendMessageParams): Record<string, unknown> {
     },
     deep_research: params.useAgentSearch ?? false,
     allowed_tool_ids:
-      params.enabledToolIds !== undefined
-        ? params.enabledToolIds
-        : [1],
+      params.enabledToolIds !== undefined ? params.enabledToolIds : [1],
     forced_tool_id: params.forcedToolIds?.[0] ?? null,
-    llm_override: {
-      temperature: params.temperature ?? 0.5,
-      model_provider:
-        params.modelProvider || 'Inhouse LiteLLM provider oss 120b',
-      model_version: params.modelVersion || 'Inhouse-LLM/gpt-oss-120b',
-    },
-    llm_overrides: null,
+    llm_override:
+      params.temperature || params.modelVersion
+        ? {
+            temperature: params.temperature,
+            model_provider: params.modelProvider,
+            model_version: params.modelVersion,
+          }
+        : null,
     origin: 'webapp',
     additional_context: params.additionalContext ?? null,
     alternate_assistant_id: params.alternateAssistantId ?? null,

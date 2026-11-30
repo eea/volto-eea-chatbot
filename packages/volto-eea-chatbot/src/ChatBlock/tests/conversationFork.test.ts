@@ -1,3 +1,4 @@
+import type { Message } from '@eeacms/volto-eea-chatbot/ChatBlock/types/interfaces';
 import {
   buildForkTitle,
   buildParentTag,
@@ -5,21 +6,26 @@ import {
   stripParentTag,
 } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/conversationFork';
 
-const userMessage = (text, nodeId = 1) => ({
+const baseMessage = (
+  text: string,
+  nodeId: number,
+  type: 'user' | 'assistant',
+): Message => ({
   messageId: nodeId,
   nodeId,
-  type: 'user',
+  type,
   message: text,
   packets: [],
+  files: [],
+  toolCall: null,
+  parentNodeId: null,
 });
 
-const assistantMessage = (text, nodeId = 2) => ({
-  messageId: nodeId,
-  nodeId,
-  type: 'assistant',
-  message: text,
-  packets: [],
-});
+const userMessage = (text: string, nodeId = 1) =>
+  baseMessage(text, nodeId, 'user');
+
+const assistantMessage = (text: string, nodeId = 2) =>
+  baseMessage(text, nodeId, 'assistant');
 
 describe('ChatBlock/utils/conversationFork', () => {
   it('tags the session description with the parent uuid', () => {

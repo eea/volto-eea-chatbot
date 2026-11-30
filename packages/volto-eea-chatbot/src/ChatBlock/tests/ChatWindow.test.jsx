@@ -98,6 +98,25 @@ vi.mock(
   }),
 );
 
+const emptyChatController = () => ({
+  onSubmit: vi.fn(),
+  onFetchRelatedQuestions: vi.fn(),
+  messages: [],
+  chatSessionId: null,
+  isStreaming: false,
+  isFetchingRelatedQuestions: false,
+  clearChat: vi.fn(),
+  resetChatSessionId: vi.fn(),
+  loadChatSession: vi.fn(),
+  cancelStreaming: vi.fn(),
+  setIsDeepResearchEnabled: vi.fn(),
+  isDeepResearchEnabled: false,
+  selectedToolIds: [],
+  availableTools: [],
+  toggleTool: vi.fn(),
+  enableTool: vi.fn(),
+});
+
 vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/components/EmptyState', () => ({
   __esModule: true,
   default: ({ onChoice }) => (
@@ -944,6 +963,65 @@ describe('ChatWindow', () => {
     expect(container.querySelector('.shared-chat-spinner')).toBeInTheDocument();
     // Composer input should be hidden while loading
     expect(screen.queryByTestId('mock-textarea')).not.toBeInTheDocument();
+    // The landing page must not paint before the shared session is resolved
+    expect(screen.queryByTestId('empty-state')).not.toBeInTheDocument();
+  });
+
+  it('does not render the bottom landing page while a shared session loads', () => {
+    useChatController.mockReturnValue(emptyChatController());
+
+    getSharedChatSession.mockReturnValueOnce(new Promise(() => {}));
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        starterPromptsPosition="bottom"
+        initialChatSessionId="loading-uuid-5678"
+      />,
+    );
+
+    expect(screen.queryByTestId('empty-state')).not.toBeInTheDocument();
+  });
+
+  it('does not render the landing page while an initial query is submitted', () => {
+    const onSubmit = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      onSubmit,
+    });
+
+    render(
+      <ChatWindowWrapped persona={mockPersona} initialQuery="air quality" />,
+    );
+
+    expect(onSubmit).toHaveBeenCalledWith({ message: 'air quality' });
+    expect(screen.queryByTestId('empty-state')).not.toBeInTheDocument();
+  });
+
+  it('restores the landing page when the shared session URL is left mid-load', () => {
+    useChatController.mockReturnValue(emptyChatController());
+    getSharedChatSession.mockReturnValue(new Promise(() => {}));
+
+    const { rerender } = render(
+      <ChatWindowWrapped persona={mockPersona} initialChatSessionId="uuid-1" />,
+    );
+    expect(screen.queryByTestId('empty-state')).not.toBeInTheDocument();
+
+    rerender(<ChatWindowWrapped persona={mockPersona} />);
+
+    expect(
+      screen.queryByText(/loading shared conversation/i),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('empty-state')).toBeInTheDocument();
+  });
+
+  it('keeps the landing page for a whitespace-only query', () => {
+    useChatController.mockReturnValue(emptyChatController());
+
+    // Blank queries are ignored by the controller, so the landing page stays
+    render(<ChatWindowWrapped persona={mockPersona} initialQuery="   " />);
+
+    expect(screen.getByTestId('empty-state')).toBeInTheDocument();
   });
 
   it('renders error state when shared session fails to load', async () => {

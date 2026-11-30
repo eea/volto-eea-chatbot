@@ -129,9 +129,7 @@ function ChatWindow({
         : true;
 
   const isShareEnabled =
-    typeof data.enableShare !== 'undefined'
-      ? Boolean(data.enableShare)
-      : true;
+    typeof data.enableShare !== 'undefined' ? Boolean(data.enableShare) : true;
 
   const stopButtonSetting:
     | 'disabled'
@@ -186,9 +184,21 @@ function ChatWindow({
     defaultEnabledToolIds: defaultEnabledTools,
   });
 
-  const [showLandingPage, setShowLandingPage] = useState(true);
+  // Start on the right screen when the URL already carries a session or query,
+  // so the landing page never paints for a frame before the effect takes over
+  const hasInitialQuery = Boolean(initialQuery?.trim());
+  const urlStatePendingRef = useRef(
+    Boolean(initialChatSessionId) || hasInitialQuery,
+  );
+  const [showLandingPage, setShowLandingPage] = useState(
+    !initialChatSessionId && !hasInitialQuery,
+  );
+  // Tells "navigated away from a shared session" apart from "plain mount"
+  const previousSessionIdRef = useRef(initialChatSessionId);
   const [isSharedView, setIsSharedView] = useState(false);
-  const [sharedSessionLoading, setSharedSessionLoading] = useState(false);
+  const [sharedSessionLoading, setSharedSessionLoading] = useState(
+    Boolean(initialChatSessionId),
+  );
   const [sharedSessionError, setSharedSessionError] = useState(false);
 
   const history = useHistory();
@@ -201,7 +211,24 @@ function ChatWindow({
   // Load shared session from URL parameter on mount
   useEffect(() => {
     let isMounted = true;
-    if (initialChatSessionId && messages.length === 0) {
+
+    // Leaving a shared session URL (e.g. back navigation) must not strand the
+    // loading state, and must bring the landing page back
+    if (!initialChatSessionId) {
+      setSharedSessionLoading(false);
+      setSharedSessionError(false);
+      if (!hasInitialQuery) {
+        urlStatePendingRef.current = false;
+        if (previousSessionIdRef.current) {
+          setShowLandingPage(messages.length === 0);
+        }
+      }
+      return () => {
+        isMounted = false;
+      };
+    }
+
+    if (messages.length === 0) {
       setSharedSessionLoading(true);
       setSharedSessionError(false);
       setShowLandingPage(false);
@@ -209,6 +236,7 @@ function ChatWindow({
       getSharedChatSession(initialChatSessionId)
         .then((detail) => {
           if (!isMounted) return;
+          urlStatePendingRef.current = false;
           const deserialized = deserializeChatSession(detail);
           loadChatSession(initialChatSessionId, deserialized);
           setIsSharedView(true);
@@ -216,6 +244,7 @@ function ChatWindow({
         })
         .catch((err) => {
           if (!isMounted) return;
+          urlStatePendingRef.current = false;
           // eslint-disable-next-line no-console
           console.error('Failed to load shared conversation:', err);
           setSharedSessionError(true);
@@ -226,7 +255,11 @@ function ChatWindow({
     return () => {
       isMounted = false;
     };
-  }, [initialChatSessionId, loadChatSession]);
+  }, [initialChatSessionId, hasInitialQuery, loadChatSession, messages.length]);
+
+  useEffect(() => {
+    previousSessionIdRef.current = initialChatSessionId;
+  }, [initialChatSessionId]);
 
   // Track when a shared session is continued into a new session
   useEffect(() => {
@@ -296,6 +329,7 @@ function ChatWindow({
   );
 
   useEffect(() => {
+    if (urlStatePendingRef.current) return;
     setShowLandingPage(messages.length === 0);
   }, [messages]);
 
@@ -310,7 +344,8 @@ function ChatWindow({
 
   // Auto-submit query from URL parameter on mount
   useEffect(() => {
-    if (initialQuery && messages.length === 0 && !isStreaming) {
+    if (hasInitialQuery && messages.length === 0 && !isStreaming) {
+      urlStatePendingRef.current = false;
       onSubmit({ message: initialQuery });
       setShowLandingPage(false);
       history.replace(window.location.pathname);
@@ -645,14 +680,17 @@ function ChatWindow({
         <div ref={chatWindowEndRef} /> {/* End div to mark the bottom */}
       </div>
 
-      {showLandingPage && starterPromptsPosition === 'bottom' && (
-        <EmptyState
-          {...data}
-          block_id={block_id}
-          persona={persona}
-          onChoice={handleStarterPromptChoice}
-        />
-      )}
+      {showLandingPage &&
+        starterPromptsPosition === 'bottom' &&
+        !sharedSessionLoading &&
+        !sharedSessionError && (
+          <EmptyState
+            {...data}
+            block_id={block_id}
+            persona={persona}
+            onChoice={handleStarterPromptChoice}
+          />
+        )}
     </div>
   );
 }

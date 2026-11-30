@@ -39,6 +39,7 @@ interface ChatWindowProps {
   activeAssistantId?: string | null;
   canSubmitForSelection?: boolean;
   onSelectAssistant?: (id: string) => void;
+  onAdoptAssistant?: (id: string | number | null | undefined) => void;
   rehypePrism?: any;
   remarkGfm?: any;
   placeholderPrompt?: string;
@@ -96,6 +97,7 @@ function ChatWindow({
   activeAssistantId,
   canSubmitForSelection = true,
   onSelectAssistant,
+  onAdoptAssistant,
   ...data
 }: ChatWindowProps) {
   const {
@@ -253,6 +255,9 @@ function ChatWindow({
           urlStatePendingRef.current = false;
           const deserialized = deserializeChatSession(detail);
           loadChatSession(initialChatSessionId, deserialized);
+          // The conversation belongs to whoever actually answered it, whatever
+          // the URL asked for.
+          onAdoptAssistant?.(detail?.persona_id);
           setIsSharedView(true);
           setSharedSessionLoading(false);
         })
@@ -321,7 +326,7 @@ function ChatWindow({
   }, [clearChat, history]);
 
   const handleFormSubmit = useCallback(
-    ({ message }: { message: string }): boolean => {
+    async ({ message }: { message: string }): Promise<boolean> => {
       if (!canSubmitForSelection) {
         return false;
       }
@@ -338,7 +343,7 @@ function ChatWindow({
           name: initialChatSessionId || 'Continuation',
         });
       }
-      const accepted = onSubmit({ message }) !== false;
+      const accepted = (await onSubmit({ message })) !== false;
       if (accepted) {
         setShowLandingPage(false);
       }

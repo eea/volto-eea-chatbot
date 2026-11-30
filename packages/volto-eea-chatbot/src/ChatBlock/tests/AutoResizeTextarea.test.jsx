@@ -1,4 +1,4 @@
-import { render, fireEvent } from '@testing-library/react';
+import { render, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import AutoResizeTextarea from '@eeacms/volto-eea-chatbot/ChatBlock/components/AutoResizeTextarea';
 import { trackEvent } from '@eeacms/volto-matomo/utils';
@@ -27,7 +27,7 @@ describe('AutoResizeTextarea', () => {
     expect(getByLabelText('Send')).toBeInTheDocument();
   });
 
-  it('calls onSubmit with input text on Enter key press', () => {
+  it('calls onSubmit with input text on Enter key press', async () => {
     const mockSubmit = vi.fn();
     const { getByRole } = render(<AutoResizeTextarea onSubmit={mockSubmit} />);
     const textarea = getByRole('textbox');
@@ -35,7 +35,9 @@ describe('AutoResizeTextarea', () => {
     fireEvent.change(textarea, { target: { value: 'Hello' } });
     fireEvent.keyDown(textarea, { key: 'Enter', code: 'Enter' });
 
-    expect(mockSubmit).toHaveBeenCalledWith({ message: 'Hello' });
+    await waitFor(() => {
+      expect(mockSubmit).toHaveBeenCalledWith({ message: 'Hello' });
+    });
   });
 
   it('does not call onSubmit if input is empty', () => {
@@ -307,7 +309,7 @@ describe('AutoResizeTextarea', () => {
     expect(textarea.value).toBe('Edited draft');
   });
 
-  it('keeps the draft when the submit is rejected', () => {
+  it('keeps the draft when the submit is rejected', async () => {
     const onSubmit = vi.fn(() => false);
     const { getByRole } = render(<AutoResizeTextarea onSubmit={onSubmit} />);
 
@@ -315,7 +317,9 @@ describe('AutoResizeTextarea', () => {
     fireEvent.change(textarea, { target: { value: 'A question' } });
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false });
 
-    expect(onSubmit).toHaveBeenCalledWith({ message: 'A question' });
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith({ message: 'A question' });
+    });
     expect(textarea).toHaveValue('A question');
     expect(trackEvent).not.toHaveBeenCalled();
   });

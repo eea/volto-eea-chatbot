@@ -714,6 +714,432 @@ describe('useChatController', () => {
     );
   });
 
+  it('forks into the chosen assistant on the first submit after a switch', async () => {
+    createChatSession.mockReset();
+    createChatSession
+      .mockResolvedValueOnce('session-for-persona-1')
+      .mockResolvedValueOnce('session-for-persona-7');
+    mockSendMessage.mockClear();
+
+    const personaOne = {
+      id: 1,
+      name: 'Default Assistant',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+    const personaSeven = {
+      id: 7,
+      name: 'Green Guru',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+
+    const { result, rerender } = renderHook(
+      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      { initialProps: { personaId: 1, persona: personaOne } },
+    );
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'First question' });
+    });
+    expect(createChatSession).toHaveBeenCalledTimes(1);
+
+    // Switching assistant creates nothing by itself.
+    rerender({ personaId: 7, persona: personaSeven });
+    expect(createChatSession).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Second question' });
+    });
+
+    expect(createChatSession).toHaveBeenCalledTimes(2);
+    expect(createChatSession).toHaveBeenLastCalledWith(
+      7,
+      expect.stringContaining('[parent:session-for-persona-1]'),
+    );
+
+    expect(mockSendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        chatSessionId: 'session-for-persona-7',
+        parentMessageId: null,
+        additionalContext: expect.stringContaining('User: First question'),
+      }),
+    );
+  });
+
+  it('creates no parent tag for the very first session', async () => {
+    createChatSession.mockReset();
+    createChatSession.mockResolvedValue('first-session');
+
+    const { result } = renderHook(() =>
+      useChatController({
+        personaId: 1,
+        persona: {
+          id: 1,
+          name: 'Default Assistant',
+          tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+        },
+      }),
+    );
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Hello' });
+    });
+
+    expect(createChatSession).toHaveBeenCalledWith(1, 'Chat session');
+  });
+
+  it('reuses the session when the visitor switches away and back before sending', async () => {
+    createChatSession.mockReset();
+    createChatSession.mockResolvedValueOnce('session-a');
+    mockSendMessage.mockClear();
+
+    const personaOne = {
+      id: 1,
+      name: 'Default Assistant',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+    const personaSeven = {
+      id: 7,
+      name: 'Green Guru',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+
+    const { result, rerender } = renderHook(
+      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      { initialProps: { personaId: 1, persona: personaOne } },
+    );
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'First question' });
+    });
+
+    rerender({ personaId: 7, persona: personaSeven });
+    rerender({ personaId: 1, persona: personaOne });
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Second question' });
+    });
+
+    expect(createChatSession).toHaveBeenCalledTimes(1);
+    expect(mockSendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chatSessionId: 'session-a' }),
+    );
+  });
+
+  it('drops the tool selection to nothing rather than adopting the new persona defaults', async () => {
+    createChatSession.mockReset();
+    createChatSession.mockResolvedValue('session-a');
+    mockSendMessage.mockClear();
+
+    const personaOne = {
+      id: 1,
+      name: 'Default Assistant',
+      tools: [
+        { id: 1, name: 'internal_search', display_name: 'Search' },
+        { id: 5, name: 'code', display_name: 'Code' },
+      ],
+    };
+    // Offers a different tool that is enabled by default: the visitor never
+    // asked for it, so a switch must not enable it.
+    const personaSeven = {
+      id: 7,
+      name: 'Green Guru',
+      tools: [
+        {
+          id: 9,
+          name: 'other_tool',
+          display_name: 'Other',
+          default_enabled: true,
+        },
+      ],
+    };
+
+    const { result, rerender } = renderHook(
+      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      { initialProps: { personaId: 1, persona: personaOne } },
+    );
+
+    act(() => {
+      result.current.enableTool(5);
+    });
+    expect(result.current.selectedToolIds).toEqual([1, 5]);
+
+    rerender({ personaId: 7, persona: personaSeven });
+
+    expect(result.current.selectedToolIds).toEqual([]);
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Question after switch' });
+    });
+
+    expect(mockSendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabledToolIds: [] }),
+    );
+  });
+
+  it('keeps the tools both personas offer and drops only the others', async () => {
+    const personaOne = {
+      id: 1,
+      name: 'Default Assistant',
+      tools: [
+        { id: 1, name: 'internal_search', display_name: 'Search' },
+        { id: 5, name: 'code', display_name: 'Code' },
+        { id: 6, name: 'image', display_name: 'Image' },
+      ],
+    };
+    const personaSeven = {
+      id: 7,
+      name: 'Green Guru',
+      tools: [
+        { id: 1, name: 'internal_search', display_name: 'Search' },
+        { id: 6, name: 'image', display_name: 'Image' },
+      ],
+    };
+
+    const { result, rerender } = renderHook(
+      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      { initialProps: { personaId: 1, persona: personaOne } },
+    );
+
+    act(() => {
+      result.current.enableTool(5);
+      result.current.enableTool(6);
+    });
+    expect(result.current.selectedToolIds).toEqual([1, 5, 6]);
+
+    rerender({ personaId: 7, persona: personaSeven });
+
+    expect(result.current.selectedToolIds).toEqual([1, 6]);
+  });
+
+  it('drops a forced tool the new persona lacks and keeps one it offers', async () => {
+    const personaOne = {
+      id: 1,
+      name: 'Default Assistant',
+      tools: [
+        { id: 1, name: 'internal_search', display_name: 'Search' },
+        { id: 6, name: 'image', display_name: 'Image' },
+      ],
+    };
+    const personaSeven = {
+      id: 7,
+      name: 'Green Guru',
+      tools: [
+        { id: 1, name: 'internal_search', display_name: 'Search' },
+        { id: 6, name: 'image', display_name: 'Image' },
+      ],
+    };
+    const personaNine = {
+      id: 9,
+      name: 'Other',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+
+    const { result, rerender } = renderHook(
+      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      { initialProps: { personaId: 1, persona: personaOne } },
+    );
+
+    act(() => {
+      result.current.setForcedToolId(6);
+    });
+    expect(result.current.forcedToolId).toBe(6);
+
+    rerender({ personaId: 7, persona: personaSeven });
+    expect(result.current.forcedToolId).toBe(6);
+
+    rerender({ personaId: 9, persona: personaNine });
+    expect(result.current.forcedToolId).toBeNull();
+  });
+
+  it('re-sends the carried context on later turns without forking again', async () => {
+    createChatSession.mockReset();
+    createChatSession
+      .mockResolvedValueOnce('session-a')
+      .mockResolvedValueOnce('session-b');
+    mockSendMessage.mockClear();
+
+    const personaOne = {
+      id: 1,
+      name: 'Default Assistant',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+    const personaSeven = {
+      id: 7,
+      name: 'Green Guru',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+
+    const { result, rerender } = renderHook(
+      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      { initialProps: { personaId: 1, persona: personaOne } },
+    );
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'First question' });
+    });
+
+    rerender({ personaId: 7, persona: personaSeven });
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Second question' });
+    });
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Third question' });
+    });
+
+    expect(createChatSession).toHaveBeenCalledTimes(2);
+    expect(mockSendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        chatSessionId: 'session-b',
+        additionalContext: expect.stringContaining('User: First question'),
+      }),
+    );
+  });
+
+  it('reports non-acceptance when the session cannot be created', async () => {
+    createChatSession.mockReset();
+    createChatSession.mockRejectedValue(new Error('backend down'));
+
+    const { result } = renderHook(() =>
+      useChatController({
+        personaId: 1,
+        persona: {
+          id: 1,
+          name: 'Default Assistant',
+          tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+        },
+      }),
+    );
+
+    let accepted;
+    await act(async () => {
+      accepted = await result.current.onSubmit({ message: 'Hello' });
+    });
+
+    expect(accepted).toBe(false);
+  });
+
+  it('clears the truncation notice after a successful plain send', async () => {
+    createChatSession.mockReset();
+    createChatSession.mockResolvedValue('session-a');
+    mockSendMessage.mockClear();
+
+    const { result } = renderHook(() =>
+      useChatController({
+        personaId: 1,
+        persona: {
+          id: 1,
+          name: 'Default Assistant',
+          tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+        },
+        // A tiny budget forces truncation on the fork below.
+        contextBudgetChars: 5,
+      }),
+    );
+
+    act(() => {
+      result.current.loadChatSession(
+        'shared-uuid',
+        [
+          { messageId: 1, nodeId: 1, type: 'user', message: 'Shared question' },
+          {
+            messageId: 2,
+            nodeId: 2,
+            type: 'assistant',
+            message: 'Shared answer',
+            packets: [],
+          },
+        ],
+        true,
+      );
+    });
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Follow-up' });
+    });
+    expect(result.current.contextTruncated).toBe(true);
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Second follow-up' });
+    });
+    expect(result.current.contextTruncated).toBe(false);
+  });
+
+  it('never adopts the previous session parent after a failed fork turn', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    createChatSession.mockReset();
+    createChatSession
+      .mockResolvedValueOnce('session-a')
+      .mockResolvedValueOnce('session-b');
+    mockSendMessage.mockClear();
+
+    const personaOne = {
+      id: 1,
+      name: 'Default Assistant',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+    const personaSeven = {
+      id: 7,
+      name: 'Green Guru',
+      tools: [{ id: 1, name: 'internal_search', display_name: 'Search' }],
+    };
+
+    const { result, rerender } = renderHook(
+      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      { initialProps: { personaId: 1, persona: personaOne } },
+    );
+
+    // Session A answers with a real message id, which a later turn could claim.
+    mockSendMessage.mockImplementationOnce(async function* () {
+      yield [
+        {
+          ind: 1,
+          obj: {
+            type: PacketType.MESSAGE_START,
+            id: 'msg-a',
+            content: 'Answer in session A',
+            final_documents: null,
+          },
+        },
+        {
+          ind: 2,
+          obj: {
+            type: PacketType.MESSAGE_END_ID_INFO,
+            user_message_id: 100,
+            reserved_assistant_message_id: 101,
+          },
+        },
+        { ind: 3, obj: { type: PacketType.STOP } },
+      ];
+    });
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'First question' });
+    });
+
+    // The fork turn fails before yielding anything, so session B has no
+    // assistant message of its own.
+    rerender({ personaId: 7, persona: personaSeven });
+    mockSendMessage.mockImplementationOnce(async function* () {
+      throw new Error('stream failed');
+    });
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Second question' });
+    });
+
+    await act(async () => {
+      await result.current.onSubmit({ message: 'Third question' });
+    });
+
+    expect(mockSendMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        chatSessionId: 'session-b',
+        parentMessageId: null,
+      }),
+    );
+    consoleSpy.mockRestore();
+  });
+
   it('ignores blank follow-up messages without forking shared session', async () => {
     createChatSession.mockClear();
 

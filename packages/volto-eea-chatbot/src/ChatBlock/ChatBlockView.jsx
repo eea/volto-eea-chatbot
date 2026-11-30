@@ -103,6 +103,7 @@ function ChatBlockView(props) {
       activeAssistantId={selection.activeId}
       canSubmitForSelection={selection.canSubmit}
       onSelectAssistant={selection.select}
+      onAdoptAssistant={selection.adopt}
       isEditMode={isEditMode}
       isPlaywrightTest={isPlaywrightTest}
       block_id={id}

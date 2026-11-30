@@ -55,6 +55,9 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
   } = props;
   const intl = useIntl();
   const [input, setInput] = React.useState(() => initialValue || '');
+  // Synchronous lock: React state updates are not visible to a second Enter
+  // event fired before the re-render, and each one would create a session.
+  const submittingRef = React.useRef(false);
   const [dismissedToolIds, setDismissedToolIds] = React.useState(
     () => new Set(),
   );
@@ -104,14 +107,19 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
     setDismissedToolIds((prev) => new Set([...prev, tool.id]));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!canSubmit) {
+    if (!canSubmit || submittingRef.current) {
       return;
     }
     const trimmedInput = input.trim();
-    if (trimmedInput) {
-      const accepted = onSubmit({ message: input });
+    if (!trimmedInput) {
+      return;
+    }
+
+    submittingRef.current = true;
+    try {
+      const accepted = await onSubmit({ message: input });
 
       if (accepted !== false) {
         if (enableMatomoTracking) {
@@ -123,6 +131,8 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
         }
         setInput('');
       }
+    } finally {
+      submittingRef.current = false;
     }
   };
 

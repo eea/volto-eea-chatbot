@@ -1278,6 +1278,35 @@ describe('ChatWindow', () => {
     });
   });
 
+  it('adopts the persona recorded on a shared conversation when it loads', async () => {
+    const onAdoptAssistant = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      loadChatSession: vi.fn(),
+    });
+
+    getSharedChatSession.mockResolvedValueOnce({
+      chat_session_id: 'shared-uuid-1',
+      persona_id: 25,
+      messages: [{ message_id: 1, message: 'Shared answer' }],
+    });
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared answer' },
+    ]);
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-1"
+        onAdoptAssistant={onAdoptAssistant}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onAdoptAssistant).toHaveBeenCalledWith(25);
+    });
+  });
+
   it('shows the assistant selector once two assistants are available and hands the choice back', () => {
     const onSelectAssistant = vi.fn();
     useChatController.mockReturnValue({

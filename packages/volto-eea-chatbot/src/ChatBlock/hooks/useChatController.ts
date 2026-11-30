@@ -11,7 +11,7 @@ import {
   getConfiguredContextBudget,
   resolveContextBudgetChars,
 } from '@eeacms/volto-eea-chatbot/ChatBlock/services/contextBudget';
-import { buildPriorTranscript } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/priorTranscript';
+import { planFork } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/conversationFork';
 import {
   PacketType,
   type Packet,
@@ -160,15 +160,27 @@ export function useChatController({
     useState<number[]>(initialToolIds);
   const [forcedToolId, setForcedToolId] = useState<number | null>(null);
 
+  // A persona change is not a configuration change: the visitor keeps exactly
+  // the tools both personas offer, and is never handed the new persona's
+  // defaults. The initial-tool fallback therefore applies to mounts and block
+  // config changes only.
+  const personaIdRef = useRef<number | null>(null);
+
   useEffect(() => {
+    const personaChanged =
+      personaIdRef.current !== null && personaIdRef.current !== personaId;
+    personaIdRef.current = personaId;
+
     setSelectedToolIds((prev) => {
-      if (prev.length === 0 && initialToolIds.length > 0) {
-        return initialToolIds;
-      }
       const filtered = prev.filter((id) =>
         availableTools.some((t) => t.id === id),
       );
-      const next = filtered.length > 0 ? filtered : initialToolIds;
+      const next = personaChanged
+        ? filtered
+        : filtered.length > 0
+          ? filtered
+          : initialToolIds;
+
       if (
         prev.length === next.length &&
         prev.every((val, idx) => val === next[idx])
@@ -177,7 +189,16 @@ export function useChatController({
       }
       return next;
     });
-  }, [initialToolIds, availableTools]);
+
+    if (personaChanged) {
+      setForcedToolId((prev) =>
+        prev !== null && availableTools.some((t) => t.id === prev)
+          ? prev
+          : null,
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [personaId, initialToolIds, availableTools]);
 
   const toggleTool = useCallback(
     (toolId: number) => {
@@ -225,6 +246,7 @@ export function useChatController({
   const nodeIdCounter = useRef(1);
   const isCancelledRef = useRef(isCancelled);
   const inheritedContextRef = useRef<string | null>(null);
+  const sessionPersonaIdRef = useRef<number | null>(null);
   const forkedSessionMessageIdsRef = useRef<Set<number>>(new Set());
 
   // Keep ref in sync with state
@@ -303,6 +325,27 @@ export function useChatController({
     },
   });
 
+  const markMessageFailed = useCallback(
+    (nodeId: number, error: Packet | Error) => {
+      const errorPacket: Packet =
+        error instanceof Error
+          ? {
+              ind: -1,
+              obj: { type: PacketType.ERROR, error: error.message },
+            }
+          : error;
+
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.nodeId === nodeId
+            ? { ...msg, packets: [...msg.packets, errorPacket] }
+            : msg,
+        ),
+      );
+    },
+    [],
+  );
+
   const onSubmit = useCallback(
     async ({
       message,
@@ -314,7 +357,7 @@ export function useChatController({
       forcedToolId?: number | null;
     } = {}) => {
       const messageText = message?.trim();
-      if (!messageText || isStreaming || chatSessionLoading) return;
+      if (!messageText || isStreaming || chatSessionLoading) return false;
 
       const priorMessages = messages;
       let sessionId = chatSessionId;
@@ -370,32 +413,48 @@ export function useChatController({
       setChatSessionLoading(true);
 
       try {
-        // Create session if needed or fork from shared parent session
-        if (sharedParentSessionId) {
-          setContextTruncated(false);
-          const parentId = sharedParentSessionId;
-          const preview =
-            messageText.slice(0, 40).trim() || 'Continued conversation';
-          const title = `${preview} [parent:${parentId}]`;
-          sessionId = await createChatSession(personaId, title);
-          setChatSessionId(sessionId);
-          setSharedParentSessionId(null);
+        // Three ways to obtain the session this message belongs to: continue a
+        // shared conversation, fork because the visitor switched assistant, or
+        // keep the session we already have. Nothing is created at switch time.
+        const switchedAssistant =
+          Boolean(sessionId) &&
+          sessionPersonaIdRef.current !== null &&
+          String(sessionPersonaIdRef.current) !== String(personaId);
+        const forkParentId = sharedParentSessionId
+          ? sharedParentSessionId
+          : switchedAssistant
+            ? sessionId
+            : null;
 
-          const effectiveBudgetChars = resolveContextBudgetChars(
-            contextBudgetChars,
-            getConfiguredContextBudget(),
-          );
-          const { text: priorTranscript, truncated } = buildPriorTranscript(
-            priorMessages,
-            effectiveBudgetChars,
-          );
-          inheritedContextRef.current = priorTranscript || null;
-          setContextTruncated(truncated);
-          additionalContext = inheritedContextRef.current;
+        if (forkParentId) {
+          const plan = planFork({
+            message: messageText,
+            parentSessionId: forkParentId,
+            messages: priorMessages,
+            budgetChars: resolveContextBudgetChars(
+              contextBudgetChars,
+              getConfiguredContextBudget(),
+            ),
+          });
+
+          sessionId = await createChatSession(personaId, plan.title);
+          setChatSessionId(sessionId);
+          sessionPersonaIdRef.current = personaId;
+          // The new session owns only the message being sent; ids from the
+          // previous session would be invalid parents for it.
+          forkedSessionMessageIdsRef.current = new Set([userNodeId]);
+          if (sharedParentSessionId) {
+            setSharedParentSessionId(null);
+          }
+
+          inheritedContextRef.current = plan.additionalContext;
+          setContextTruncated(plan.truncated);
+          additionalContext = plan.additionalContext;
           parentMessageId = null;
         } else if (!sessionId) {
           sessionId = await createChatSession(personaId, 'Chat session');
           setChatSessionId(sessionId);
+          sessionPersonaIdRef.current = personaId;
         }
 
         const effectiveToolIds =
@@ -403,9 +462,17 @@ export function useChatController({
         const effectiveForcedId =
           customForcedId !== undefined ? customForcedId : forcedToolId;
 
-        // Start streaming assistant response
+        // A new fork's truncation notice has already been set from its plan;
+        // a plain send means nothing is being carried over any more.
+        if (!forkParentId) {
+          setContextTruncated(false);
+        }
+
+        // Acceptance means "the request is on its way", so it is decided before
+        // the stream finishes: the composer must clear as soon as the answer
+        // starts, not when it ends.
         const assistantNodeId = nodeIdCounter.current++;
-        await startStreaming(
+        const streamingPromise = startStreaming(
           {
             message: messageText,
             chatSessionId: sessionId,
@@ -423,6 +490,13 @@ export function useChatController({
           assistantNodeId,
           userNodeId,
         );
+
+        streamingPromise.catch((error) => {
+          console.error('Failed to stream answer:', error);
+          markMessageFailed(userNodeId, error);
+        });
+
+        return true;
       } catch (error) {
         console.error('Failed to submit message:', error);
         const errorPacket: Packet = {
@@ -432,13 +506,8 @@ export function useChatController({
             error: error instanceof Error ? error.message : String(error),
           },
         };
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.nodeId === userNodeId
-              ? { ...msg, packets: [...msg.packets, errorPacket] }
-              : msg,
-          ),
-        );
+        markMessageFailed(userNodeId, errorPacket);
+        return false;
       } finally {
         setChatSessionLoading(false);
       }
@@ -522,6 +591,7 @@ export function useChatController({
     setSharedParentSessionId(null);
     setContextTruncated(false);
     inheritedContextRef.current = null;
+    sessionPersonaIdRef.current = null;
     forkedSessionMessageIdsRef.current.clear();
     nodeIdCounter.current = 1;
     setIsCancelled(false);
@@ -532,6 +602,7 @@ export function useChatController({
     setSharedParentSessionId(null);
     setContextTruncated(false);
     inheritedContextRef.current = null;
+    sessionPersonaIdRef.current = null;
     forkedSessionMessageIdsRef.current.clear();
   }, []);
 
@@ -549,6 +620,7 @@ export function useChatController({
       }
       setContextTruncated(false);
       inheritedContextRef.current = null;
+      sessionPersonaIdRef.current = null;
       forkedSessionMessageIdsRef.current.clear();
       setMessages(loadedMessages);
       messagesRef.current = loadedMessages;

@@ -2881,12 +2881,11 @@ body > textarea {
 // Deep Research Button
 .deep-research-btn {
   display: inline-flex;
-  min-width: 32px;
   height: 32px;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  padding: 0 7px;
+  padding: 0 10px;
   border: 1px solid #e2e8f0;
   border-radius: 16px;
   background: #fff;
@@ -2894,12 +2893,12 @@ body > textarea {
   cursor: pointer;
   font-size: 13px;
   font-weight: 500;
+  gap: 6px;
   line-height: 1;
   transition:
     background-color 0.2s ease,
     border-color 0.2s ease,
-    color 0.2s ease,
-    padding 0.2s ease;
+    color 0.2s ease;
   white-space: nowrap;
 
   .deep-research-icon {
@@ -2920,34 +2919,18 @@ body > textarea {
 
   .deep-research-label {
     display: inline-block;
-    overflow: hidden;
-    max-width: 0;
-    margin-left: 0;
-    opacity: 0;
-    transition:
-      max-width 0.25s cubic-bezier(0.4, 0, 0.2, 1),
-      margin-left 0.2s ease,
-      opacity 0.2s ease;
     white-space: nowrap;
   }
 
   &:hover:not(:disabled),
   &:focus-visible:not(:disabled) {
-    padding: 0 10px;
     border-color: #cbd5e1;
     background: #f8fafc;
     color: #334155;
-
-    .deep-research-label {
-      max-width: 140px;
-      margin-left: 6px;
-      opacity: 1;
-    }
   }
 
   &.active,
   &.always-on {
-    padding: 0 10px;
     border-color: #004b87;
     background: #edf5fa;
     color: #004b87;
@@ -2955,12 +2938,6 @@ body > textarea {
 
     .deep-research-icon {
       color: #004b87;
-    }
-
-    .deep-research-label {
-      max-width: 140px;
-      margin-left: 6px;
-      opacity: 1;
     }
   }
 

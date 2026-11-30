@@ -27,6 +27,7 @@ import {
   getSharedChatSession,
   deserializeChatSession,
 } from '@eeacms/volto-eea-chatbot/ChatBlock/services/chatSessionService';
+import { urlWithoutParams } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/urlParams';
 
 import '@eeacms/volto-eea-chatbot/ChatBlock/style.less';
 
@@ -279,7 +280,9 @@ function ChatWindow({
         (window.location?.search?.includes('chat=') ||
           window.location?.search?.includes('session='))
       ) {
-        history.replace(window.location.pathname);
+        history.replace(
+          urlWithoutParams(window.location, ['chat', 'session', 'query']),
+        );
       }
     }
   }, [chatSessionId, isSharedView, initialChatSessionId, history]);
@@ -302,7 +305,9 @@ function ChatWindow({
       (window.location?.search?.includes('chat=') ||
         window.location?.search?.includes('session='))
     ) {
-      history.replace(window.location.pathname);
+      history.replace(
+        urlWithoutParams(window.location, ['chat', 'session', 'query']),
+      );
     }
   }, [clearChat, history]);
 
@@ -346,13 +351,18 @@ function ChatWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-submit query from URL parameter on mount
+  // Auto-submit query from URL parameter on mount (suppressed when opening a shared session)
   useEffect(() => {
-    if (hasInitialQuery && messages.length === 0 && !isStreaming) {
+    if (
+      hasInitialQuery &&
+      !initialChatSessionId &&
+      messages.length === 0 &&
+      !isStreaming
+    ) {
       urlStatePendingRef.current = false;
       onSubmit({ message: initialQuery });
       setShowLandingPage(false);
-      history.replace(window.location.pathname);
+      history.replace(urlWithoutParams(window.location, ['query']));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -611,6 +621,11 @@ function ChatWindow({
                 maxRows={8}
                 minRows={1}
                 ref={textareaRef}
+                initialValue={
+                  initialChatSessionId && hasInitialQuery
+                    ? initialQuery || undefined
+                    : undefined
+                }
                 placeholder={
                   messages.length > 0 ? 'Ask follow-up...' : placeholderPrompt
                 }

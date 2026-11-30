@@ -48,10 +48,11 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
     availableTools = [],
     selectedToolIds = [],
     onEnableTool,
+    initialValue = '',
     ...rest
   } = props;
   const intl = useIntl();
-  const [input, setInput] = React.useState('');
+  const [input, setInput] = React.useState(() => initialValue || '');
   const [dismissedToolIds, setDismissedToolIds] = React.useState(
     () => new Set(),
   );

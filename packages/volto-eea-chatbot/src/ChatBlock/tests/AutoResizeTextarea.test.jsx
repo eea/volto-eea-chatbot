@@ -284,4 +284,26 @@ describe('AutoResizeTextarea', () => {
 
     expect(queryByText('@EEA Data Connector')).not.toBeInTheDocument();
   });
+
+  it('seeds the draft from initialValue on mount without becoming controlled', () => {
+    const mockSubmit = vi.fn();
+    const { getByRole, getByLabelText, rerender } = render(
+      <AutoResizeTextarea
+        onSubmit={mockSubmit}
+        initialValue="Draft from URL"
+      />,
+    );
+
+    const textarea = getByRole('textbox');
+    expect(textarea.value).toBe('Draft from URL');
+    expect(getByLabelText('Send')).not.toBeDisabled();
+
+    fireEvent.change(textarea, { target: { value: 'Edited draft' } });
+    expect(textarea.value).toBe('Edited draft');
+
+    rerender(
+      <AutoResizeTextarea onSubmit={mockSubmit} initialValue="Changed prop" />,
+    );
+    expect(textarea.value).toBe('Edited draft');
+  });
 });

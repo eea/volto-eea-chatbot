@@ -74,9 +74,14 @@ vi.mock(
       toolbarLeft,
       toolbarRight,
       onSubmit,
+      initialValue,
     }) => (
       <div>
-        <textarea data-testid="autoresize-textarea" placeholder={placeholder} />
+        <textarea
+          data-testid="autoresize-textarea"
+          placeholder={placeholder}
+          defaultValue={initialValue}
+        />
         {toolbarLeft && (
           <div data-testid="mock-toolbar-left">{toolbarLeft}</div>
         )}
@@ -1117,6 +1122,180 @@ describe('ChatWindow', () => {
     rerender(<ChatWindowWrapped persona={mockPersona} />);
     expect(useChatController).toHaveBeenCalledWith(
       expect.objectContaining({ contextBudgetChars: undefined }),
+    );
+  });
+
+  it('auto-submit removes only query and preserves other URL parameters', () => {
+    const mockOnSubmit = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      onSubmit: mockOnSubmit,
+    });
+
+    vi.spyOn(window, 'location', 'get').mockReturnValue({
+      pathname: '/assistant-page',
+      search: '?assistant=7&query=air+quality&deepResearch=true',
+    });
+
+    render(
+      <ChatWindowWrapped persona={mockPersona} initialQuery="air quality" />,
+    );
+
+    expect(mockOnSubmit).toHaveBeenCalledTimes(1);
+    expect(mockOnSubmit).toHaveBeenCalledWith({ message: 'air quality' });
+    expect(mockHistory.replace).toHaveBeenCalledWith(
+      '/assistant-page?assistant=7&deepResearch=true',
+    );
+  });
+
+  it('auto-submit with query alone replaces URL with bare pathname and no trailing question mark', () => {
+    const mockOnSubmit = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      onSubmit: mockOnSubmit,
+    });
+
+    vi.spyOn(window, 'location', 'get').mockReturnValue({
+      pathname: '/assistant-page',
+      search: '?query=only+query',
+    });
+
+    render(
+      <ChatWindowWrapped persona={mockPersona} initialQuery="only query" />,
+    );
+
+    expect(mockOnSubmit).toHaveBeenCalledTimes(1);
+    expect(mockOnSubmit).toHaveBeenCalledWith({ message: 'only query' });
+    expect(mockHistory.replace).toHaveBeenCalledWith('/assistant-page');
+  });
+
+  it('does not auto-submit when both chat session and query are present, leaves URL untouched, and seeds the textarea', async () => {
+    const mockOnSubmit = vi.fn();
+    const mockLoadChatSession = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      onSubmit: mockOnSubmit,
+      loadChatSession: mockLoadChatSession,
+    });
+
+    vi.spyOn(window, 'location', 'get').mockReturnValue({
+      pathname: '/assistant-page',
+      search: '?chat=shared-uuid-1&query=my+draft+question',
+    });
+
+    getSharedChatSession.mockResolvedValueOnce({
+      chat_session_id: 'shared-uuid-1',
+      messages: [{ message_id: 1, message: 'Shared answer' }],
+    });
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared answer' },
+    ]);
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-1"
+        initialQuery="my draft question"
+      />,
+    );
+
+    const textarea = await screen.findByTestId('autoresize-textarea');
+    expect(textarea).toHaveValue('my draft question');
+    expect(mockOnSubmit).not.toHaveBeenCalled();
+    expect(mockHistory.replace).not.toHaveBeenCalled();
+  });
+
+  it('keeps the assistant parameter when a shared session is continued', async () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      chatSessionId: 'shared-uuid-1',
+      loadChatSession: vi.fn(),
+    });
+
+    vi.spyOn(window, 'location', 'get').mockReturnValue({
+      pathname: '/assistant-page',
+      search: '?assistant=7&chat=shared-uuid-1&query=draft',
+    });
+
+    getSharedChatSession.mockResolvedValueOnce({
+      chat_session_id: 'shared-uuid-1',
+      messages: [{ message_id: 1, message: 'Shared answer' }],
+    });
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared answer' },
+    ]);
+
+    const { rerender } = render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-1"
+        initialQuery="draft"
+      />,
+    );
+
+    await screen.findByTestId('autoresize-textarea');
+    mockHistory.replace.mockClear();
+
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      chatSessionId: 'new-uuid-2',
+      loadChatSession: vi.fn(),
+    });
+
+    rerender(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-1"
+        initialQuery="draft"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockHistory.replace).toHaveBeenCalledWith(
+        '/assistant-page?assistant=7',
+      );
+    });
+  });
+
+  it('keeps the assistant parameter when a shared conversation is cleared', async () => {
+    const mockClearChat = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      clearChat: mockClearChat,
+      chatSessionId: 'shared-uuid-1',
+      loadChatSession: vi.fn(),
+    });
+
+    vi.spyOn(window, 'location', 'get').mockReturnValue({
+      pathname: '/assistant-page',
+      search: '?assistant=7&chat=shared-uuid-1&query=draft',
+    });
+
+    getSharedChatSession.mockResolvedValueOnce({
+      chat_session_id: 'shared-uuid-1',
+      messages: [{ message_id: 1, message: 'Shared answer' }],
+    });
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared answer' },
+    ]);
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-1"
+        initialQuery="draft"
+      />,
+    );
+
+    const newChatButton = await screen.findByLabelText(
+      'Start a new conversation',
+    );
+    mockHistory.replace.mockClear();
+    newChatButton.click();
+
+    expect(mockClearChat).toHaveBeenCalled();
+    expect(mockHistory.replace).toHaveBeenCalledWith(
+      '/assistant-page?assistant=7',
     );
   });
 });

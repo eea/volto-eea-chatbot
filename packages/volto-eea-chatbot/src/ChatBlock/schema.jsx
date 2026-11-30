@@ -62,43 +62,104 @@ const ScoreRangeSchema = {
     },
   },
 };
+function parseAssistantId(value) {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = String(value).trim();
+  return /^\d+$/.test(trimmed) ? trimmed : null;
+}
+
+export function normalizeAdditionalAssistants(value, defaultAssistantId) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const defaultId = parseAssistantId(defaultAssistantId);
+  const seen = new Set();
+  const result = [];
+  for (const entry of value) {
+    const id = parseAssistantId(entry);
+    if (!id || id === defaultId || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    result.push(id);
+  }
+  return result;
+}
+
+export function getAvailableToolsForAssistants(assistants, selectedIds = []) {
+  if (!Array.isArray(assistants)) {
+    return [];
+  }
+
+  const normalizedIds = Array.isArray(selectedIds)
+    ? selectedIds
+        .filter((id) => id !== undefined && id !== null && id !== '')
+        .map((id) => id.toString())
+    : [];
+
+  const matchedWithTools = [];
+  const seenAssistantIds = new Set();
+  normalizedIds.forEach((id) => {
+    if (seenAssistantIds.has(id)) {
+      return;
+    }
+    const match = assistants.find((a) => a?.id?.toString() === id);
+    if (match && Array.isArray(match.tools)) {
+      seenAssistantIds.add(id);
+      matchedWithTools.push(match);
+    }
+  });
+
+  const sourceAssistants =
+    matchedWithTools.length > 0 ? matchedWithTools : assistants;
+
+  const seenToolIds = new Set();
+  const tools = [];
+  sourceAssistants.forEach((assistant) => {
+    (Array.isArray(assistant?.tools) ? assistant.tools : []).forEach((tool) => {
+      if (tool && tool.chat_selectable !== false && !seenToolIds.has(tool.id)) {
+        seenToolIds.add(tool.id);
+        tools.push(tool);
+      }
+    });
+  });
+
+  return tools;
+}
+
 export function ChatBlockSchema({ assistants, data = {} }) {
   const assistantChoices = () =>
     Array.isArray(assistants)
       ? assistants.map(({ id, name }) => [id.toString(), name])
       : [];
 
-  const selectedAssistant = Array.isArray(assistants)
-    ? assistants.find((a) => a.id?.toString() === data.assistant?.toString())
-    : null;
+  const defaultAssistantId = parseAssistantId(data.assistant);
 
-  const getAvailableTools = () => {
-    if (selectedAssistant?.tools && Array.isArray(selectedAssistant.tools)) {
-      return selectedAssistant.tools.filter((t) => t.chat_selectable !== false);
-    }
-    if (Array.isArray(assistants)) {
-      const seen = new Set();
-      const tools = [];
-      assistants.forEach((a) => {
-        (a.tools || []).forEach((t) => {
-          if (t.chat_selectable !== false && !seen.has(t.id)) {
-            seen.add(t.id);
-            tools.push(t);
-          }
-        });
-      });
-      return tools;
-    }
-    return [];
-  };
+  const additionalAssistantChoices = () =>
+    assistantChoices().filter(([id]) => id !== defaultAssistantId);
+
+  const selectedAssistantIds = [
+    data.assistant,
+    ...normalizeAdditionalAssistants(
+      data.additionalAssistants,
+      defaultAssistantId,
+    ),
+  ];
 
   const toolChoices = () =>
-    getAvailableTools().map((t) => [
-      t.id.toString(),
-      t.mcp_server_id
-        ? `${t.display_name || t.name} (MCP)`
-        : t.display_name || t.name,
-    ]);
+    getAvailableToolsForAssistants(assistants, selectedAssistantIds).map(
+      (t) => [
+        t.id.toString(),
+        t.mcp_server_id
+          ? `${t.display_name || t.name} (MCP)`
+          : t.display_name || t.name,
+      ],
+    );
 
   return {
     title: 'Chatbot',
@@ -109,6 +170,7 @@ export function ChatBlockSchema({ assistants, data = {} }) {
         fields: [
           'chatTitle',
           'assistant',
+          'additionalAssistants',
           'qgenAsistantId',
           'placeholderPrompt',
           'height',
@@ -218,6 +280,16 @@ export function ChatBlockSchema({ assistants, data = {} }) {
       assistant: {
         title: 'Assistant',
         choices: assistantChoices(),
+      },
+      additionalAssistants: {
+        title: 'Additional assistants',
+        description:
+          'Select additional assistants visitors can switch to. The default assistant is always offered and comes first; these are offered after it in this order.',
+        type: 'array',
+        items: {
+          type: 'string',
+          choices: additionalAssistantChoices(),
+        },
       },
       qgenAsistantId: {
         title: 'QAssistant',

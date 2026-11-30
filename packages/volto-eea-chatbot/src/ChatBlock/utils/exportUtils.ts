@@ -50,11 +50,11 @@ export function downloadBlob(blob: Blob, filename: string): void {
 }
 
 /**
- * Extracts and deduplicates sources from a message (documents array, citations map, and tool results).
+ * Extracts the sources an answer actually cites, resolved against the documents
+ * retrieved for that answer. Uncited documents are not exported.
  */
 export function extractMessageSources(message: Message): ExportSource[] {
   const sources: ExportSource[] = [];
-  const seenKeys = new Set<string>();
 
   const allDocs = [
     ...(Array.isArray(message.documents) ? message.documents : []),
@@ -137,32 +137,7 @@ export function extractMessageSources(message: Message): ExportSource[] {
         url: url?.trim(),
       });
     });
-
-    if (sources.length > 0) {
-      return sources;
-    }
   }
-
-  // Fallback if no citations map or markers are present
-  allDocs.forEach((doc) => {
-    if (doc && (doc.link || doc.semantic_identifier || doc.title)) {
-      const cleanTitle = (
-        doc.semantic_identifier ||
-        doc.title ||
-        doc.link ||
-        'Source document'
-      ).trim();
-      const cleanUrl = (doc.link || '').trim();
-      const key = cleanUrl || cleanTitle;
-      if (key && !seenKeys.has(key)) {
-        seenKeys.add(key);
-        sources.push({
-          title: cleanTitle,
-          url: cleanUrl || undefined,
-        });
-      }
-    }
-  });
 
   return sources;
 }

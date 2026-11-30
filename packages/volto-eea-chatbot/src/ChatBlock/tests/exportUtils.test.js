@@ -56,6 +56,10 @@ describe('exportUtils', () => {
           match_highlights: [],
         },
       ],
+      citations: {
+        1: 'doc-1',
+        2: 'https://www.eea.europa.eu/en/air-quality-2024',
+      },
       parentNodeId: 1,
       packets: [],
     },
@@ -74,17 +78,26 @@ describe('exportUtils', () => {
   });
 
   describe('extractMessageSources', () => {
-    it('extracts sources from documents and tool_result deduplicating them', () => {
+    it('exports only the cited documents, resolved from documents and tool results', () => {
       const sources = extractMessageSources(mockMessages[1]);
       expect(sources).toHaveLength(2);
       expect(sources[0]).toEqual({
+        citationIndex: 1,
         title: 'Air pollution and health report',
         url: 'https://www.eea.europa.eu/en/reports/air-health',
       });
       expect(sources[1]).toEqual({
+        citationIndex: 2,
         title: 'Air Quality in Europe 2024',
         url: 'https://www.eea.europa.eu/en/air-quality-2024',
       });
+    });
+
+    it('exports nothing when the answer cites no sources', () => {
+      const uncitedAnswer = { ...mockMessages[1] };
+      delete uncitedAnswer.citations;
+
+      expect(extractMessageSources(uncitedAnswer)).toEqual([]);
     });
 
     it('prioritizes citations map when present to export only cited sources in order', () => {
@@ -174,6 +187,20 @@ describe('exportUtils', () => {
         '[Air Quality in Europe 2024](https://www.eea.europa.eu/en/air-quality-2024)',
       );
     });
+
+    it('omits the sources section for an answer that cites nothing', () => {
+      const uncitedAnswer = { ...mockMessages[1] };
+      delete uncitedAnswer.citations;
+
+      const md = generateMarkdownContent(
+        [mockMessages[0], uncitedAnswer],
+        mockPersona,
+      );
+
+      expect(md).toContain('### EEA Green Guru');
+      expect(md).not.toContain('#### Sources & References');
+      expect(md).not.toContain('Air Quality in Europe 2024');
+    });
   });
 
   describe('exportConversationAsMarkdown', () => {
@@ -219,6 +246,19 @@ describe('exportUtils', () => {
       expect(html).toContain('Sources &amp; References');
       expect(html).toContain('Air Quality in Europe 2024');
       expect(html).toContain('www.eea.europa.eu');
+    });
+
+    it('omits the sources section for an answer that cites nothing', () => {
+      const uncitedAnswer = { ...mockMessages[1] };
+      delete uncitedAnswer.citations;
+
+      const html = generateHtmlContent(
+        [mockMessages[0], uncitedAnswer],
+        mockPersona,
+      );
+
+      expect(html).not.toContain('Sources &amp; References');
+      expect(html).not.toContain('Air Quality in Europe 2024');
     });
   });
 

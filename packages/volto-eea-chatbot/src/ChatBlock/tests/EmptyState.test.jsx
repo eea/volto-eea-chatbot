@@ -7,6 +7,7 @@ import { Provider } from 'react-intl-redux';
 import EmptyState, {
   click_signal,
 } from '@eeacms/volto-eea-chatbot/ChatBlock/components/EmptyState';
+import { resetSeedQuestionsStore } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/seedQuestionsStore';
 
 const mockStore = configureStore();
 
@@ -142,10 +143,30 @@ describe('EmptyState', () => {
     let originalFetch;
     let mockStorage = {};
 
+    const cacheKey = 'eea_seed_questions_default_test-block';
+
+    const seedCache = (questions, ageMinutes = 0) => {
+      mockStorage[cacheKey] = JSON.stringify({
+        timestamp: Date.now() - ageMinutes * 60 * 1000,
+        questions,
+      });
+    };
+
+    const cachedQuestions = () => {
+      const raw = mockStorage[cacheKey];
+      return raw ? JSON.parse(raw).questions : null;
+    };
+
+    const titles = (component) =>
+      component.root
+        .findAllByProps({ className: 'starter-message-title' })
+        .map((node) => node.children.join(''));
+
     beforeEach(() => {
       click_signal.current = null;
       originalFetch = global.fetch;
       mockStorage = {};
+      resetSeedQuestionsStore();
       Object.defineProperty(window, 'localStorage', {
         value: {
           getItem: vi.fn((key) => mockStorage[key] || null),
@@ -163,59 +184,7 @@ describe('EmptyState', () => {
     afterEach(() => {
       click_signal.current = null;
       global.fetch = originalFetch;
-    });
-
-    it('renders skeleton pills matching persona starter messages length while loading', () => {
-      global.fetch = vi.fn(() => new Promise(() => {})); // Never resolves (stays loading)
-
-      const props = {
-        onChoice: onChoiceMock,
-        enableGeneratedSeedQuestions: true,
-        starterPromptsHeading: 'Suggested questions',
-        persona: {
-          starter_messages: [{ name: 'A' }, { name: 'B' }],
-        },
-      };
-
-      let component;
-      renderer.act(() => {
-        component = renderComponent(props);
-      });
-      const skeletons = component.root.findAllByProps({
-        className: 'starter-message starter-message-skeleton',
-      });
-
-      expect(skeletons).toHaveLength(2);
-      expect(global.fetch).toHaveBeenCalledWith(
-        '/_rq/questions',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({
-            topics: [],
-            count: 4,
-          }),
-        }),
-      );
-    });
-
-    it('renders 4 skeleton pills when persona has no starter messages', () => {
-      global.fetch = vi.fn(() => new Promise(() => {}));
-
-      const props = {
-        onChoice: onChoiceMock,
-        enableGeneratedSeedQuestions: true,
-        persona: {},
-      };
-
-      let component;
-      renderer.act(() => {
-        component = renderComponent(props);
-      });
-      const skeletons = component.root.findAllByProps({
-        className: 'starter-message starter-message-skeleton',
-      });
-
-      expect(skeletons).toHaveLength(4);
+      resetSeedQuestionsStore();
     });
 
     it('passes qgenAsistantId and persona in POST body when defined', () => {
@@ -281,14 +250,126 @@ describe('EmptyState', () => {
       );
     });
 
-    it('does not trigger a re-fetch when typing or changing topics in edit mode while questions are already present', async () => {
+    it('shows persona starter messages while generating, without skeletons', () => {
+      global.fetch = vi.fn(() => new Promise(() => {}));
+
+      let component;
+      renderer.act(() => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          persona: {
+            starter_messages: [
+              { name: 'Static A', message: 'Static A' },
+              { name: 'Static B', message: 'Static B' },
+            ],
+          },
+        });
+      });
+
+      expect(titles(component)).toEqual(['Static A', 'Static B']);
+      expect(
+        component.root.findAllByProps({
+          className: 'starter-message starter-message-skeleton',
+        }),
+      ).toHaveLength(0);
+    });
+
+    it('shows custom starter prompts while generating, without skeletons', () => {
+      global.fetch = vi.fn(() => new Promise(() => {}));
+
+      let component;
+      renderer.act(() => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          enableStarterPrompts: true,
+          starterPrompts: [{ name: 'Custom Prompt', message: 'Custom Msg' }],
+        });
+      });
+
+      expect(titles(component)).toEqual(['Custom Prompt']);
+    });
+
+    it('keeps the visible prompts and only caches when generation completes', async () => {
       global.fetch = vi.fn(() =>
         Promise.resolve({
           ok: true,
           json: () =>
-            Promise.resolve({
-              questions: ['Initial Q1', 'Initial Q2'],
-            }),
+            Promise.resolve({ questions: ['Generated Q1', 'Generated Q2'] }),
+        }),
+      );
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          persona: { starter_messages: [{ name: 'Static A', message: 'A' }] },
+        });
+      });
+
+      expect(titles(component)).toEqual(['Static A']);
+      expect(cachedQuestions()).toEqual(['Generated Q1', 'Generated Q2']);
+    });
+
+    it('shows generated questions immediately when nothing else can be shown', async () => {
+      global.fetch = vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ questions: ['Generated Q1'] }),
+        }),
+      );
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          showAssistantPrompts: false,
+          persona: {},
+        });
+      });
+
+      expect(titles(component)).toEqual(['Generated Q1']);
+    });
+
+    it('calls onChoice with the generated question when clicked', async () => {
+      click_signal.current = null;
+      global.fetch = vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ questions: ['Generated Q1'] }),
+        }),
+      );
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          showAssistantPrompts: false,
+          persona: {},
+        });
+      });
+
+      const button = component.root.findByProps({
+        className: 'ui button starter-message',
+      });
+      button.props.onClick();
+      expect(onChoiceMock).toHaveBeenCalledWith('Generated Q1');
+    });
+
+    it('does not re-fetch when typing or changing topics in edit mode', async () => {
+      global.fetch = vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ questions: ['Initial Q1'] }),
         }),
       );
 
@@ -304,7 +385,6 @@ describe('EmptyState', () => {
 
       expect(global.fetch).toHaveBeenCalledTimes(1);
 
-      // Simulate typing in sidebar on keystroke (updating seedQuestionsTopics)
       await renderer.act(async () => {
         component.update(
           <Provider store={store}>
@@ -320,19 +400,12 @@ describe('EmptyState', () => {
         );
       });
 
-      // No new fetch must be triggered!
       expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
-    it('uses cached seed questions from localStorage on bootstrap without fetching', () => {
+    it('uses fresh cached seed questions without fetching', () => {
       global.fetch = vi.fn();
-
-      const cachedKey = 'eea_seed_questions_default_test-block';
-      mockStorage[cachedKey] = JSON.stringify({
-        timestamp: Date.now(),
-        questions: ['Cached Q1', 'Cached Q2'],
-        topics: [],
-      });
+      seedCache(['Cached Q1', 'Cached Q2']);
 
       let component;
       renderer.act(() => {
@@ -344,63 +417,12 @@ describe('EmptyState', () => {
       });
 
       expect(global.fetch).not.toHaveBeenCalled();
-
-      const buttons = component.root.findAllByProps({
-        className: 'ui button starter-message',
-      });
-      expect(buttons).toHaveLength(2);
-      expect(
-        buttons[0].findByProps({ className: 'starter-message-title' }).children,
-      ).toEqual(['Cached Q1']);
-    });
-
-    it('re-generates seed questions when localStorage cache is expired, and saves new questions to localStorage', async () => {
-      const cachedKey = 'eea_seed_questions_default_test-block';
-      mockStorage[cachedKey] = JSON.stringify({
-        timestamp: Date.now() - 100 * 60 * 1000, // 100 mins ago
-        questions: ['Old Stale Q'],
-        topics: [],
-      });
-
-      global.fetch = vi.fn(() =>
-        Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              questions: ['Fresh Q1', 'Fresh Q2'],
-            }),
-        }),
-      );
-
-      let component;
-      await renderer.act(async () => {
-        component = renderComponent({
-          block: 'test-block',
-          onChoice: onChoiceMock,
-          enableGeneratedSeedQuestions: true,
-          seedQuestionsCacheMinutes: 60, // 60 mins TTL -> expired
-        });
-      });
-
-      expect(global.fetch).toHaveBeenCalled();
-
-      const buttons = component.root.findAllByProps({
-        className: 'ui button starter-message',
-      });
-      expect(buttons).toHaveLength(2);
-      expect(
-        buttons[0].findByProps({ className: 'starter-message-title' }).children,
-      ).toEqual(['Fresh Q1']);
-
-      const saved = JSON.parse(mockStorage[cachedKey]);
-      expect(saved.questions).toEqual(['Fresh Q1', 'Fresh Q2']);
+      expect(titles(component)).toEqual(['Cached Q1', 'Cached Q2']);
     });
 
     it('resolves cacheKey using block_id when block is omitted', () => {
       global.fetch = vi.fn();
-
-      const cachedKey = 'eea_seed_questions_default_my-block-id';
-      mockStorage[cachedKey] = JSON.stringify({
+      mockStorage['eea_seed_questions_default_my-block-id'] = JSON.stringify({
         timestamp: Date.now(),
         questions: ['Cached by block_id'],
       });
@@ -415,16 +437,219 @@ describe('EmptyState', () => {
       });
 
       expect(global.fetch).not.toHaveBeenCalled();
-      const buttons = component.root.findAllByProps({
-        className: 'ui button starter-message',
-      });
-      expect(buttons).toHaveLength(1);
-      expect(
-        buttons[0].findByProps({ className: 'starter-message-title' }).children,
-      ).toEqual(['Cached by block_id']);
+      expect(titles(component)).toEqual(['Cached by block_id']);
     });
 
-    it('aborts fetch and sets empty questions when fetch times out', async () => {
+    it('keeps expired cached questions visible while regenerating', async () => {
+      seedCache(['Expired Q'], 120);
+      global.fetch = vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ questions: ['Fresh Q1', 'Fresh Q2'] }),
+        }),
+      );
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          seedQuestionsCacheMinutes: 60,
+        });
+      });
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(titles(component)).toEqual(['Expired Q']);
+      expect(cachedQuestions()).toEqual(['Fresh Q1', 'Fresh Q2']);
+    });
+
+    it('keeps expired cached questions and does not overwrite them when generation fails', async () => {
+      seedCache(['Expired Q'], 120);
+      global.fetch = vi.fn(() => Promise.reject(new Error('Network error')));
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          seedQuestionsCacheMinutes: 60,
+        });
+      });
+
+      expect(titles(component)).toEqual(['Expired Q']);
+      expect(cachedQuestions()).toEqual(['Expired Q']);
+    });
+
+    it('falls back to persona starter messages when the request fails', async () => {
+      global.fetch = vi.fn(() => Promise.reject(new Error('Network error')));
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          persona: {
+            starter_messages: [
+              { name: 'Fallback Prompt', message: 'Fallback Msg' },
+            ],
+          },
+        });
+      });
+
+      expect(titles(component)).toEqual(['Fallback Prompt']);
+    });
+
+    it('falls back to custom starter prompts when the request returns no questions', async () => {
+      global.fetch = vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ questions: [] }),
+        }),
+      );
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          enableStarterPrompts: true,
+          starterPrompts: [{ name: 'Custom Prompt', message: 'Custom Msg' }],
+        });
+      });
+
+      expect(titles(component)).toEqual(['Custom Prompt']);
+    });
+
+    it('finishes generation after the user starts chatting and the component unmounts', async () => {
+      let resolveFetch;
+      global.fetch = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          persona: { starter_messages: [{ name: 'Static A', message: 'A' }] },
+        });
+      });
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      const signal = global.fetch.mock.calls[0][1].signal;
+
+      renderer.act(() => {
+        component.unmount();
+      });
+
+      await renderer.act(async () => {
+        resolveFetch({
+          ok: true,
+          json: () => Promise.resolve({ questions: ['Background Q'] }),
+        });
+      });
+
+      expect(cachedQuestions()).toEqual(['Background Q']);
+      expect(signal.aborted).toBe(false);
+    });
+
+    it('shows generated questions when starter prompts are disabled but still stored', async () => {
+      global.fetch = vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ questions: ['Generated Q1'] }),
+        }),
+      );
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          enableStarterPrompts: false,
+          starterPrompts: [{ name: 'Stored Prompt', message: 'Stored' }],
+          persona: {},
+        });
+      });
+
+      expect(titles(component)).toEqual(['Generated Q1']);
+    });
+
+    it('clears questions from a previous cache key', async () => {
+      global.fetch = vi.fn(() => new Promise(() => {}));
+      mockStorage['eea_seed_questions_default_block-a'] = JSON.stringify({
+        timestamp: Date.now(),
+        questions: ['Block A Q'],
+      });
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'block-a',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          persona: {},
+        });
+      });
+      expect(titles(component)).toEqual(['Block A Q']);
+
+      await renderer.act(async () => {
+        component.update(
+          <Provider store={store}>
+            <MemoryRouter>
+              <EmptyState
+                block="block-b"
+                onChoice={onChoiceMock}
+                enableGeneratedSeedQuestions={true}
+                persona={{ starter_messages: [{ name: 'Block B Static' }] }}
+              />
+            </MemoryRouter>
+          </Provider>,
+        );
+      });
+
+      expect(titles(component)).toEqual(['Block B Static']);
+    });
+
+    it('does not hammer the endpoint after a failure', async () => {
+      global.fetch = vi.fn(() => Promise.reject(new Error('Network error')));
+
+      let component;
+      await renderer.act(async () => {
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          persona: { starter_messages: [{ name: 'Static A', message: 'A' }] },
+        });
+      });
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      // Remount within the cooldown window: no new request
+      await renderer.act(async () => {
+        component.unmount();
+        component = renderComponent({
+          block: 'test-block',
+          onChoice: onChoiceMock,
+          enableGeneratedSeedQuestions: true,
+          persona: { starter_messages: [{ name: 'Static A', message: 'A' }] },
+        });
+      });
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts the request after 30s and keeps the visible fallback', async () => {
       vi.useFakeTimers();
       global.fetch = vi.fn((url, opts) => {
         return new Promise((resolve, reject) => {
@@ -448,105 +673,8 @@ describe('EmptyState', () => {
         vi.advanceTimersByTime(30000);
       });
 
-      const buttons = component.root.findAllByProps({
-        className: 'ui button starter-message',
-      });
-      expect(buttons).toHaveLength(1);
-      expect(
-        buttons[0].findByProps({ className: 'starter-message-title' }).children,
-      ).toEqual(['Timeout Fallback']);
+      expect(titles(component)).toEqual(['Timeout Fallback']);
       vi.useRealTimers();
-    });
-
-    it('renders generated questions and calls onChoice when clicked', async () => {
-      click_signal.current = null;
-      global.fetch = vi.fn(() =>
-        Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              questions: ['Generated Question 1', 'Generated Question 2'],
-            }),
-        }),
-      );
-
-      let component;
-      await renderer.act(async () => {
-        component = renderComponent({
-          onChoice: onChoiceMock,
-          enableGeneratedSeedQuestions: true,
-          persona: { starter_messages: [{ name: 'Fallback' }] },
-        });
-      });
-
-      const buttons = component.root.findAllByProps({
-        className: 'ui button starter-message',
-      });
-
-      expect(buttons).toHaveLength(2);
-      const title = buttons[0].findByProps({
-        className: 'starter-message-title',
-      });
-      expect(title.children).toEqual(['Generated Question 1']);
-
-      buttons[0].props.onClick();
-      expect(onChoiceMock).toHaveBeenCalledWith('Generated Question 1');
-    });
-
-    it('falls back to persona starter messages when fetch fails', async () => {
-      global.fetch = vi.fn(() => Promise.reject(new Error('Network error')));
-
-      let component;
-      await renderer.act(async () => {
-        component = renderComponent({
-          onChoice: onChoiceMock,
-          enableGeneratedSeedQuestions: true,
-          persona: {
-            starter_messages: [
-              { name: 'Fallback Prompt', message: 'Fallback Msg' },
-            ],
-          },
-        });
-      });
-
-      const buttons = component.root.findAllByProps({
-        className: 'ui button starter-message',
-      });
-
-      expect(buttons).toHaveLength(1);
-      const title = buttons[0].findByProps({
-        className: 'starter-message-title',
-      });
-      expect(title.children).toEqual(['Fallback Prompt']);
-    });
-
-    it('falls back to custom starter prompts when configured and fetch returns empty questions', async () => {
-      global.fetch = vi.fn(() =>
-        Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({ questions: [] }),
-        }),
-      );
-
-      let component;
-      await renderer.act(async () => {
-        component = renderComponent({
-          onChoice: onChoiceMock,
-          enableGeneratedSeedQuestions: true,
-          enableStarterPrompts: true,
-          starterPrompts: [{ name: 'Custom Prompt', message: 'Custom Msg' }],
-        });
-      });
-
-      const buttons = component.root.findAllByProps({
-        className: 'ui button starter-message',
-      });
-
-      expect(buttons).toHaveLength(1);
-      const title = buttons[0].findByProps({
-        className: 'starter-message-title',
-      });
-      expect(title.children).toEqual(['Custom Prompt']);
     });
   });
 });

@@ -1,19 +1,27 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Button } from 'semantic-ui-react';
 import { debounce } from '@eeacms/volto-eea-chatbot/ChatBlock/utils';
 import {
   DEFAULT_SEED_QUESTIONS_COUNT,
   DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
   normalizeTopics,
-  loadCachedSeedQuestions,
-  saveCachedSeedQuestions,
+  readCachedSeedQuestions,
 } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/seedQuestions';
+import {
+  getSeedQuestionsCacheKey,
+  prefetchSeedQuestions,
+  subscribeSeedQuestions,
+} from '@eeacms/volto-eea-chatbot/ChatBlock/utils/seedQuestionsStore';
+
+// Runs before paint on the client, so cached questions never flash a fallback
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 function StarterMessage({ msg, onClick }) {
   if (!(msg.name || msg.message)) return null;
 
   return (
-    <Button onClick={onClick} onKeyDown={onClick} className="starter-message">
+    <Button onClick={onClick} className="starter-message">
       <span className="starter-message-title">{msg.name}</span>
       {msg.description && (
         <div className="starter-message-desc">{msg.description}</div>
@@ -47,118 +55,92 @@ export default function EmptyState(props) {
   );
 
   const cacheKey = useMemo(
-    () => `eea_seed_questions_${qgenAsistantId || 'default'}_${blockId}`,
+    () => getSeedQuestionsCacheKey({ assistantId: qgenAsistantId, blockId }),
     [qgenAsistantId, blockId],
   );
 
-  const [generatedQuestions, setGeneratedQuestions] = useState(() => {
-    if (!enableGeneratedSeedQuestions) return null;
-    return loadCachedSeedQuestions(cacheKey, seedQuestionsCacheMinutes);
-  });
+  // Reading storage during render would break hydration
+  const [generatedQuestions, setGeneratedQuestions] = useState(null);
 
-  const [isLoadingSeedQuestions, setIsLoadingSeedQuestions] = useState(() => {
-    if (!enableGeneratedSeedQuestions) return false;
-    const cached = loadCachedSeedQuestions(cacheKey, seedQuestionsCacheMinutes);
-    return !cached;
-  });
-
-  const fetchedKeyRef = useRef(null);
-
-  // Keep a ref to latest params to prevent re-fetching on keystrokes in edit mode
-  const latestParamsRef = useRef({
-    topicsList,
-    seedQuestionsCount,
-    seedQuestionsCacheMinutes,
-    persona,
-  });
+  // Keeps the effect keyed on the cache key, so editing does not refetch
+  const latestParamsRef = useRef(null);
   latestParamsRef.current = {
     topicsList,
     seedQuestionsCount,
     seedQuestionsCacheMinutes,
     persona,
+    starterPrompts,
+    enableStarterPrompts,
   };
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
+    if (!enableGeneratedSeedQuestions) {
+      setGeneratedQuestions(null);
+      return undefined;
+    }
+
     let isMounted = true;
-    if (!enableGeneratedSeedQuestions) return;
 
-    const currentCacheMinutes =
-      latestParamsRef.current.seedQuestionsCacheMinutes;
-    const cached = loadCachedSeedQuestions(cacheKey, currentCacheMinutes);
-    if (cached && cached.length > 0) {
-      fetchedKeyRef.current = cacheKey;
-      setGeneratedQuestions(cached);
-      setIsLoadingSeedQuestions(false);
-      return;
-    }
+    const readEntry = () =>
+      readCachedSeedQuestions(
+        cacheKey,
+        latestParamsRef.current.seedQuestionsCacheMinutes,
+      );
 
-    if (
-      fetchedKeyRef.current === cacheKey &&
-      generatedQuestions &&
-      generatedQuestions.length > 0
-    ) {
-      return;
-    }
-
-    setIsLoadingSeedQuestions(true);
-    const {
-      topicsList: currentTopics,
-      seedQuestionsCount: currentCount,
-      persona: currentPersona,
-    } = latestParamsRef.current;
-
-    const payload = {
-      assistantId: qgenAsistantId,
-      topics: currentTopics,
-      count: currentCount,
-      persona:
-        currentPersona?.name || currentPersona?.description
-          ? {
-              name: currentPersona.name,
-              description: currentPersona.description,
-            }
-          : undefined,
+    // Mirrors the fallback order of `prompts` below
+    const hasStaticPrompts = () => {
+      const {
+        starterPrompts: prompts,
+        enableStarterPrompts: usePrompts,
+        persona: currentPersona,
+      } = latestParamsRef.current;
+      return Boolean(
+        (usePrompts && prompts?.length > 0) ||
+          currentPersona?.starter_messages?.length > 0,
+      );
     };
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => {
-      controller.abort();
-    }, 30000);
+    // Expired entries are shown too, while regeneration runs in the background
+    const entry = readEntry();
+    setGeneratedQuestions(entry ? entry.questions : null);
 
-    fetch('/_rq/questions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : { questions: [] }))
-      .then((data) => {
-        clearTimeout(timeoutId);
-        if (isMounted) {
-          if (Array.isArray(data?.questions) && data.questions.length > 0) {
-            fetchedKeyRef.current = cacheKey;
-            setGeneratedQuestions(data.questions);
-            saveCachedSeedQuestions(cacheKey, data.questions);
-          } else {
-            setGeneratedQuestions([]);
-          }
-          setIsLoadingSeedQuestions(false);
-        }
-      })
-      .catch(() => {
-        clearTimeout(timeoutId);
-        if (isMounted) {
-          setGeneratedQuestions([]);
-          setIsLoadingSeedQuestions(false);
-        }
-      });
+    if (entry && !entry.isExpired) {
+      return undefined;
+    }
+
+    // Generated questions may replace what is on screen only when there is
+    // nothing else to show, and only once, so the list never changes under the
+    // user's cursor afterwards
+    let allowReplace = !hasStaticPrompts() && !entry;
+
+    const canReplace = () => allowReplace && !hasStaticPrompts();
+
+    const unsubscribe = subscribeSeedQuestions(cacheKey, () => {
+      if (!isMounted || !canReplace()) return;
+      const cached = readEntry();
+      if (!cached?.questions?.length) return;
+      allowReplace = false;
+      setGeneratedQuestions(cached.questions);
+    });
+
+    // Keeps running after unmount, e.g. when the user starts chatting
+    prefetchSeedQuestions({
+      cacheKey,
+      assistantId: qgenAsistantId,
+      topics: latestParamsRef.current.topicsList,
+      count: latestParamsRef.current.seedQuestionsCount,
+      persona: latestParamsRef.current.persona,
+      cacheMinutes: latestParamsRef.current.seedQuestionsCacheMinutes,
+    }).then((questions) => {
+      if (isMounted && canReplace() && questions?.length > 0) {
+        allowReplace = false;
+        setGeneratedQuestions(questions);
+      }
+    });
 
     return () => {
       isMounted = false;
-      clearTimeout(timeoutId);
-      controller.abort();
+      unsubscribe();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enableGeneratedSeedQuestions, qgenAsistantId, cacheKey]);
@@ -186,14 +168,7 @@ export default function EmptyState(props) {
     persona?.starter_messages,
   ]);
 
-  const showSkeletons = enableGeneratedSeedQuestions && isLoadingSeedQuestions;
-  const skeletonCount =
-    typeof props.seedQuestionsCount === 'number'
-      ? props.seedQuestionsCount
-      : persona?.starter_messages?.length || DEFAULT_SEED_QUESTIONS_COUNT;
-
-  const shouldShowHeading =
-    starterPromptsHeading && (showSkeletons || prompts.length > 0);
+  const shouldShowHeading = starterPromptsHeading && prompts.length > 0;
 
   return (
     <div className="empty-state">
@@ -202,31 +177,19 @@ export default function EmptyState(props) {
       )}
 
       <div className="starter-messages-container">
-        {showSkeletons
-          ? Array.from({ length: skeletonCount }).map((_, idx) => (
-              <div
-                key={`seed-skeleton-${idx}`}
-                className="starter-message starter-message-skeleton"
-                aria-hidden="true"
-              >
-                <span className="starter-message-skeleton-line" />
-              </div>
-            ))
-          : prompts.map((msg, idx) => (
-              <StarterMessage
-                key={msg.name || `starter-${idx}`}
-                msg={msg}
-                onClick={() =>
-                  debounce(
-                    () =>
-                      onChoice(
-                        msg.message || `${msg.name}\n${msg.description}`,
-                      ),
-                    click_signal,
-                  )
-                }
-              />
-            ))}
+        {prompts.map((msg, idx) => (
+          <StarterMessage
+            key={msg.name || `starter-${idx}`}
+            msg={msg}
+            onClick={() =>
+              debounce(
+                () =>
+                  onChoice(msg.message || `${msg.name}\n${msg.description}`),
+                click_signal,
+              )
+            }
+          />
+        ))}
       </div>
     </div>
   );

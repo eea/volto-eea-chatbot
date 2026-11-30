@@ -282,21 +282,33 @@ export function buildQuestionsPrompt({
 }
 
 /**
- * Read cached seed questions from localStorage if present and not expired.
- * Cache is strictly time-based: remains valid until cacheMinutes expire.
+ * @param {string[]} questions
+ * @returns {string[]}
+ */
+export function dedupeQuestions(questions) {
+  if (!Array.isArray(questions)) return [];
+  return [
+    ...new Set(questions.filter((q) => typeof q === 'string' && q.trim())),
+  ];
+}
+
+/**
+ * Includes expired entries, so callers can show them while regenerating.
  *
  * @param {string} cacheKey
  * @param {number} [cacheMinutes]
- * @returns {string[]|null}
+ * @returns {{questions: string[], timestamp: number, ageMs: number, isExpired: boolean}|null}
  */
-export function loadCachedSeedQuestions(
+export function readCachedSeedQuestions(
   cacheKey,
   cacheMinutes = DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
 ) {
-  if (typeof window === 'undefined' || !window.localStorage || !cacheKey) {
+  if (typeof window === 'undefined' || !cacheKey) {
     return null;
   }
   try {
+    // The localStorage getter itself can throw, so it stays inside try
+    if (!window.localStorage) return null;
     const raw = window.localStorage.getItem(cacheKey);
     if (!raw) return null;
     const entry = JSON.parse(raw);
@@ -307,42 +319,58 @@ export function loadCachedSeedQuestions(
     ) {
       return null;
     }
+    const questions = dedupeQuestions(entry.questions);
+    if (questions.length === 0) return null;
+
     const maxAgeMs =
       (Number(cacheMinutes) > 0
         ? Number(cacheMinutes)
         : DEFAULT_SEED_QUESTIONS_CACHE_MINUTES) *
       60 *
       1000;
-    const ageMs = Date.now() - (entry.timestamp || 0);
-    if (ageMs >= maxAgeMs) {
-      return null;
-    }
+    const timestamp = Number(entry.timestamp) || 0;
+    const ageMs = Math.max(0, Date.now() - timestamp);
 
-    return entry.questions;
+    return {
+      questions,
+      timestamp,
+      ageMs,
+      isExpired: ageMs >= maxAgeMs,
+    };
   } catch {
     return null;
   }
 }
 
 /**
- * Save generated seed questions to localStorage.
- *
+ * @param {string} cacheKey
+ * @param {number} [cacheMinutes]
+ * @returns {string[]|null}
+ */
+export function loadCachedSeedQuestions(
+  cacheKey,
+  cacheMinutes = DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
+) {
+  const entry = readCachedSeedQuestions(cacheKey, cacheMinutes);
+  return entry && !entry.isExpired ? entry.questions : null;
+}
+
+/**
  * @param {string} cacheKey
  * @param {string[]} questions
  */
 export function saveCachedSeedQuestions(cacheKey, questions) {
-  if (
-    typeof window === 'undefined' ||
-    !window.localStorage ||
-    !cacheKey ||
-    !Array.isArray(questions)
-  ) {
+  if (!cacheKey || !Array.isArray(questions)) {
     return;
   }
+  const unique = dedupeQuestions(questions);
+  if (unique.length === 0) return;
+
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
     const entry = {
       timestamp: Date.now(),
-      questions,
+      questions: unique,
     };
     window.localStorage.setItem(cacheKey, JSON.stringify(entry));
   } catch {

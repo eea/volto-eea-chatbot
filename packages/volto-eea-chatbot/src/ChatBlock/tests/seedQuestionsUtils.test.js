@@ -4,7 +4,9 @@ import {
   buildSeedPrompt,
   buildQuestionsPrompt,
   loadCachedSeedQuestions,
+  readCachedSeedQuestions,
   saveCachedSeedQuestions,
+  dedupeQuestions,
   normalizeTopics,
   sanitizeQuestionText,
   stripCitations,
@@ -357,6 +359,92 @@ describe('seedQuestions utilities', () => {
 
       mockStorage['empty-key'] = JSON.stringify({ questions: [] });
       expect(loadCachedSeedQuestions('empty-key')).toBeNull();
+    });
+
+    it('dedupes questions when saving', () => {
+      saveCachedSeedQuestions('dedupe-key', ['Q1?', 'Q1?', 'Q2?']);
+      expect(loadCachedSeedQuestions('dedupe-key')).toEqual(['Q1?', 'Q2?']);
+    });
+
+    it('does not write when there is nothing to save', () => {
+      saveCachedSeedQuestions('empty-save-key', []);
+      expect(mockStorage['empty-save-key']).toBeUndefined();
+    });
+  });
+
+  describe('readCachedSeedQuestions', () => {
+    let mockStorage = {};
+
+    beforeEach(() => {
+      mockStorage = {};
+      Object.defineProperty(window, 'localStorage', {
+        value: {
+          getItem: vi.fn((key) => mockStorage[key] || null),
+          setItem: vi.fn((key, val) => {
+            mockStorage[key] = val;
+          }),
+          removeItem: vi.fn((key) => {
+            delete mockStorage[key];
+          }),
+        },
+        writable: true,
+      });
+    });
+
+    it('returns null when there is no entry', () => {
+      expect(readCachedSeedQuestions('missing-key')).toBeNull();
+    });
+
+    it('reports a fresh entry as not expired', () => {
+      saveCachedSeedQuestions('fresh-key', ['Q1?']);
+      const entry = readCachedSeedQuestions('fresh-key');
+      expect(entry.questions).toEqual(['Q1?']);
+      expect(entry.isExpired).toBe(false);
+      expect(entry.ageMs).toBeGreaterThanOrEqual(0);
+    });
+
+    it('returns expired entries instead of discarding them', () => {
+      mockStorage['stale-key'] = JSON.stringify({
+        timestamp: Date.now() - 120 * 60 * 1000,
+        questions: ['Stale Q?'],
+      });
+
+      const entry = readCachedSeedQuestions('stale-key', 60);
+      expect(entry.questions).toEqual(['Stale Q?']);
+      expect(entry.isExpired).toBe(true);
+    });
+
+    it('treats the TTL boundary as expired', () => {
+      mockStorage['boundary-key'] = JSON.stringify({
+        timestamp: Date.now() - 60 * 60 * 1000,
+        questions: ['Boundary Q?'],
+      });
+
+      expect(readCachedSeedQuestions('boundary-key', 60).isExpired).toBe(true);
+    });
+
+    it('returns null when localStorage throws', () => {
+      const previous = Object.getOwnPropertyDescriptor(window, 'localStorage');
+      Object.defineProperty(window, 'localStorage', {
+        get() {
+          throw new Error('storage disabled');
+        },
+        configurable: true,
+      });
+
+      expect(readCachedSeedQuestions('throwing-key')).toBeNull();
+
+      Object.defineProperty(window, 'localStorage', previous);
+    });
+  });
+
+  describe('dedupeQuestions', () => {
+    it('removes duplicates and non-string values', () => {
+      expect(dedupeQuestions(['Q1?', 'Q1?', '', null, 'Q2?'])).toEqual([
+        'Q1?',
+        'Q2?',
+      ]);
+      expect(dedupeQuestions(null)).toEqual([]);
     });
   });
 

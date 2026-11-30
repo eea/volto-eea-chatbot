@@ -188,6 +188,23 @@ describe('src/middleware', () => {
   // error reached the browser as a success. The evidence client cannot tell a
   // missing chunk from a found one (or a gateway throttle from a response) unless
   // the upstream status survives the proxy.
+  it('caps an oversized carried context before forwarding it', async () => {
+    process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+    process.env.ONYX_URL = 'http://localhost:3000';
+    req.url = '/_da/chat/send-chat-message';
+    req.method = 'POST';
+    req.body = {
+      message: 'hello',
+      additional_context: 'x'.repeat(2000005),
+    };
+
+    await middleware(req, res, next);
+
+    const forwarded = JSON.parse(nodeFetch.mock.calls[0][1].body);
+    expect(forwarded.additional_context).toHaveLength(2000000);
+    expect(forwarded.message).toBe('hello');
+  });
+
   it('propagates an upstream 404 instead of flattening it to 200', async () => {
     process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
     process.env.ONYX_URL = 'http://localhost:3000';

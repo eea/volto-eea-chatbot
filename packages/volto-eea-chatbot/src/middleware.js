@@ -59,6 +59,28 @@ const MSG_INVALID_CONFIGURATION = 'Invalid configuration: missing ONYX api key';
 const MSG_FETCH_COOKIE = 'Error while fetching authentication cookie';
 const MSG_ERROR_REQUEST = 'Error in processing request to Onyx';
 
+// Server-side ceiling for the carried conversation. The client already bounds
+// it, but the proxy forwards bodies verbatim, so a direct caller must not be
+// able to hand Onyx an arbitrarily large synthetic context.
+const MAX_ADDITIONAL_CONTEXT_CHARS = 2000000;
+
+function capAdditionalContext(body) {
+  if (
+    !body ||
+    typeof body.additional_context !== 'string' ||
+    body.additional_context.length <= MAX_ADDITIONAL_CONTEXT_CHARS
+  ) {
+    return body;
+  }
+
+  return {
+    ...body,
+    additional_context: body.additional_context.slice(
+      -MAX_ADDITIONAL_CONTEXT_CHARS,
+    ),
+  };
+}
+
 async function get_login_cookie(username, password) {
   const url = `${process.env.ONYX_URL}/api/auth/login`;
   const data = {
@@ -225,7 +247,7 @@ async function send_onyx_request(
   };
 
   if (req.body && req.method === 'POST') {
-    options.body = JSON.stringify(req.body);
+    options.body = JSON.stringify(capAdditionalContext(req.body));
   }
 
   // console.log('[Middleware] Sending request to Onyx:', {

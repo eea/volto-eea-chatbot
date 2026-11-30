@@ -104,6 +104,54 @@ describe('AssistantSelector', () => {
     expect(screen.getAllByRole('menuitemradio')).toHaveLength(3);
   });
 
+  it('does not close an open menu when an arrow key is pressed on the trigger', () => {
+    renderSelector();
+
+    const trigger = screen.getByRole('button', { name: /Change assistant/ });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    expect(screen.getAllByRole('menuitemradio')[0]).toHaveFocus();
+  });
+
+  it('closes the menu when tabbing out of it', () => {
+    renderSelector();
+
+    fireEvent.click(screen.getByRole('button', { name: /Change assistant/ }));
+    const first = screen.getAllByRole('menuitemradio')[0];
+    first.focus();
+
+    fireEvent.keyDown(first, { key: 'Tab' });
+
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('opens into the menu with the arrow keys and moves between options', () => {
+    renderSelector();
+
+    const trigger = screen.getByRole('button', { name: /Change assistant/ });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+
+    const items = screen.getAllByRole('menuitemradio');
+    expect(items[0]).toHaveFocus();
+
+    fireEvent.keyDown(items[0], { key: 'ArrowDown' });
+    expect(items[1]).toHaveFocus();
+
+    fireEvent.keyDown(items[1], { key: 'ArrowUp' });
+    expect(items[0]).toHaveFocus();
+
+    fireEvent.keyDown(items[0], { key: 'End' });
+    expect(items[items.length - 1]).toHaveFocus();
+
+    fireEvent.keyDown(items[items.length - 1], { key: 'Home' });
+    expect(items[0]).toHaveFocus();
+  });
+
   it('closes on Escape and on a click outside', () => {
     renderSelector();
 

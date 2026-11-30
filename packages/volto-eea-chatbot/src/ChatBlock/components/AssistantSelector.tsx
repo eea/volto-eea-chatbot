@@ -35,6 +35,8 @@ export default function AssistantSelector({
   const [snapshot, setSnapshot] = useState<AssistantOption[]>(options);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const focusOnOpenRef = useRef<number | null>(null);
   const menuId = useId();
   const intl = useIntl();
 
@@ -43,6 +45,33 @@ export default function AssistantSelector({
       setIsOpen(false);
     }
   }, [disabled]);
+
+  // Opening with the keyboard moves focus into the menu; opening with a click
+  // leaves it on the trigger so the pointer remains the interaction model.
+  useEffect(() => {
+    if (!isOpen || focusOnOpenRef.current === null) {
+      return;
+    }
+    const target = focusOnOpenRef.current;
+    focusOnOpenRef.current = null;
+    focusOption(target);
+  }, [isOpen]);
+
+  function focusOption(index: number) {
+    const items = optionRefs.current.filter(Boolean) as HTMLButtonElement[];
+    if (items.length === 0) {
+      return;
+    }
+    const next = ((index % items.length) + items.length) % items.length;
+    items[next]?.focus();
+  }
+
+  function moveFocus(step: number) {
+    const items = optionRefs.current.filter(Boolean) as HTMLButtonElement[];
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const from = current === -1 ? 0 : current;
+    focusOption(from + step);
+  }
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -83,7 +112,12 @@ export default function AssistantSelector({
       return;
     }
     setSnapshot(options);
-    setIsOpen((previous) => !previous);
+    setIsOpen((previous) => {
+      if (previous) {
+        focusOnOpenRef.current = null;
+      }
+      return !previous;
+    });
   };
 
   const choose = (id: string) => {
@@ -114,6 +148,19 @@ export default function AssistantSelector({
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown' || event.key === 'Enter') {
             event.preventDefault();
+            if (isOpen) {
+              focusOption(0);
+              return;
+            }
+            focusOnOpenRef.current = 0;
+            open();
+          } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (isOpen) {
+              focusOption(-1);
+              return;
+            }
+            focusOnOpenRef.current = -1;
             open();
           }
         }}
@@ -128,10 +175,32 @@ export default function AssistantSelector({
           className="assistant-selector-menu"
           role="menu"
           id={menuId}
+          tabIndex={-1}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              moveFocus(1);
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              moveFocus(-1);
+            } else if (event.key === 'Home') {
+              event.preventDefault();
+              focusOption(0);
+            } else if (event.key === 'End') {
+              event.preventDefault();
+              focusOption(-1);
+            } else if (event.key === 'Tab') {
+              // Do not leave an orphaned popup behind a tabbing visitor.
+              setIsOpen(false);
+            }
+          }}
         >
-          {snapshot.map((option) => (
+          {snapshot.map((option, index) => (
             <button
               key={option.id}
+              ref={(element) => {
+                optionRefs.current[index] = element;
+              }}
               type="button"
               role="menuitemradio"
               aria-checked={option.id === activeId}

@@ -49,7 +49,13 @@ export default function AssistantSelector({
   // Opening with the keyboard moves focus into the menu; opening with a click
   // leaves it on the trigger so the pointer remains the interaction model.
   useEffect(() => {
-    if (!isOpen || focusOnOpenRef.current === null) {
+    if (!isOpen) {
+      // Every close path goes through here, so the pending intent cannot
+      // survive into the next opening.
+      focusOnOpenRef.current = null;
+      return;
+    }
+    if (focusOnOpenRef.current === null) {
       return;
     }
     const target = focusOnOpenRef.current;
@@ -112,12 +118,7 @@ export default function AssistantSelector({
       return;
     }
     setSnapshot(options);
-    setIsOpen((previous) => {
-      if (previous) {
-        focusOnOpenRef.current = null;
-      }
-      return !previous;
-    });
+    setIsOpen((previous) => !previous);
   };
 
   const choose = (id: string) => {

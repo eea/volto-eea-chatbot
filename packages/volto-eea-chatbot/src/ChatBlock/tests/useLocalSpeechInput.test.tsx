@@ -9,8 +9,10 @@ class FakeRecognition {
   static available = vi.fn(async () => 'available');
   static install = vi.fn(async () => true);
 
-  // Lives on the prototype, where the capability gate looks for it.
-  declare processLocally: boolean;
+  // The capability gate looks for this on the prototype (see below); a normal
+  // field keeps the assertions type-safe without a `declare` the i18n Babel
+  // config rejects.
+  processLocally = false;
 
   lang = '';
   continuous = false;

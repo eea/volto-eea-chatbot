@@ -221,6 +221,11 @@ function ChatWindow({
   const history = useHistory();
   const intl = useIntl();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // The composer is controlled from here so dictation can write into it: text
+  // arriving from the recogniser has nowhere to go in an uncontrolled field.
+  const [draft, setDraft] = useState<string>(() =>
+    initialChatSessionId && hasInitialQuery ? initialQuery || '' : '',
+  );
   const chatWindowRef = useRef(null);
   const chatWindowEndRef = useRef(null);
   const hasTrackedContinuationRef = useRef(false);
@@ -662,11 +667,8 @@ function ChatWindow({
                 maxRows={8}
                 minRows={1}
                 ref={textareaRef}
-                initialValue={
-                  initialChatSessionId && hasInitialQuery
-                    ? initialQuery || undefined
-                    : undefined
-                }
+                value={draft}
+                onChange={setDraft}
                 placeholder={
                   messages.length > 0 ? 'Ask follow-up...' : placeholderPrompt
                 }

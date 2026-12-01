@@ -51,10 +51,30 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
     selectedToolIds = [],
     onEnableTool,
     initialValue = '',
+    value: valueProp,
+    onChange: onChangeProp,
+    isRecording = false,
     ...rest
   } = props;
   const intl = useIntl();
-  const [input, setInput] = React.useState(() => initialValue || '');
+  // Optional controlled seam: when the parent passes a value the composer is a
+  // pure render of it, otherwise it keeps owning its draft as before.
+  const [internalInput, setInternalInput] = React.useState(
+    () => initialValue || '',
+  );
+  const isControlled = valueProp !== undefined;
+  const input = isControlled ? valueProp ?? '' : internalInput;
+  const setInput = React.useCallback(
+    (next) => {
+      if (!isControlled) {
+        setInternalInput(next);
+      }
+      if (onChangeProp) {
+        onChangeProp(next);
+      }
+    },
+    [isControlled, onChangeProp],
+  );
   // Synchronous lock: React state updates are not visible to a second Enter
   // event fired before the re-render, and each one would create a session.
   const submittingRef = React.useRef(false);
@@ -193,7 +213,9 @@ export default React.forwardRef(function AutoResizeTextarea(props, ref) {
 
   return (
     <div
-      className={`chat-composer ${hasToolbar ? 'has-toolbar' : 'no-toolbar'}`}
+      className={`chat-composer ${hasToolbar ? 'has-toolbar' : 'no-toolbar'}${
+        isRecording ? ' is-recording' : ''
+      }`}
     >
       {suggestedTool && (
         <McpToolProposal

@@ -1,3 +1,4 @@
+import React from 'react';
 import { render, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import AutoResizeTextarea from '@eeacms/volto-eea-chatbot/ChatBlock/components/AutoResizeTextarea';
@@ -155,6 +156,95 @@ describe('AutoResizeTextarea', () => {
     expect(
       container.querySelector('.chat-composer-toolbar-left'),
     ).toHaveTextContent('Tool');
+  });
+
+  it('renders the value it is given and reports edits upwards', () => {
+    const onChange = vi.fn();
+    const { getByRole } = render(
+      <AutoResizeTextarea
+        onSubmit={vi.fn()}
+        value="Hello"
+        onChange={onChange}
+      />,
+    );
+    const textarea = getByRole('textbox');
+
+    expect(textarea).toHaveValue('Hello');
+
+    fireEvent.change(textarea, { target: { value: 'Hello world' } });
+
+    expect(onChange).toHaveBeenCalledWith('Hello world');
+    // The parent owns the value, so it stays as given.
+    expect(textarea).toHaveValue('Hello');
+  });
+
+  it('clears a controlled draft through onChange after it is submitted', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const onChange = vi.fn();
+    const { getByRole } = render(
+      <AutoResizeTextarea
+        onSubmit={onSubmit}
+        value="Ask this"
+        onChange={onChange}
+      />,
+    );
+
+    fireEvent.keyDown(getByRole('textbox'), { key: 'Enter', code: 'Enter' });
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith({ message: 'Ask this' });
+    });
+    expect(onChange).toHaveBeenCalledWith('');
+  });
+
+  it('keeps a controlled draft when the submit is rejected', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(false);
+    const onChange = vi.fn();
+    const { getByRole } = render(
+      <AutoResizeTextarea
+        onSubmit={onSubmit}
+        value="Ask this"
+        onChange={onChange}
+      />,
+    );
+
+    fireEvent.keyDown(getByRole('textbox'), { key: 'Enter', code: 'Enter' });
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalled();
+    });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('appends a newline through onChange when shift-enter is pressed', () => {
+    const onChange = vi.fn();
+    const { getByRole } = render(
+      <AutoResizeTextarea
+        onSubmit={vi.fn()}
+        value="Line"
+        onChange={onChange}
+      />,
+    );
+
+    fireEvent.keyDown(getByRole('textbox'), { key: 'Enter', shiftKey: true });
+
+    expect(onChange).toHaveBeenCalledWith('Line\n');
+  });
+
+  it('marks the composer while a recording is in progress', () => {
+    const { container, rerender } = render(
+      <AutoResizeTextarea onSubmit={vi.fn()} />,
+    );
+
+    expect(container.querySelector('.chat-composer')).not.toHaveClass(
+      'is-recording',
+    );
+
+    rerender(<AutoResizeTextarea onSubmit={vi.fn()} isRecording />);
+
+    expect(container.querySelector('.chat-composer')).toHaveClass(
+      'is-recording',
+    );
   });
 
   it('renders toolbarRight inside actions container alongside submit button', () => {

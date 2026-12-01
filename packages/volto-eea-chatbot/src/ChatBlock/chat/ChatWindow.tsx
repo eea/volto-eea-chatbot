@@ -71,6 +71,7 @@ interface ChatWindowProps {
   enableDownload?: boolean;
   enableExport?: boolean;
   enableShare?: boolean;
+  enableSpeechInput?: boolean;
   enableToolSelection?: boolean;
   allowedTools?: (number | string)[];
   defaultEnabledTools?: (number | string)[];

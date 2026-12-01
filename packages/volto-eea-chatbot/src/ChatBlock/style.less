@@ -3418,3 +3418,35 @@ body > textarea {
     transform: rotate(360deg);
   }
 }
+
+/* One inline line under the composer: a disclosure spoken politely, a failure
+   announced as an alert because the microphone just stopped working. */
+.speech-input-notice {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 10px;
+  margin-top: 6px;
+  background-color: #f1f5f9;
+  color: #475569;
+  font-size: 12px;
+  gap: 8px;
+
+  &.speech-input-notice-alert {
+    background-color: #fef2f2;
+    color: #991b1b;
+  }
+
+  .speech-input-notice-text {
+    flex: 1;
+  }
+
+  .speech-input-notice-dismiss {
+    display: inline-flex;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+}

@@ -114,6 +114,10 @@ export interface UseLocalSpeechInputOptions {
   onFinalTranscript?: (transcript: string) => void;
   onInterimTranscript?: (transcript: string) => void;
   onModelInstalled?: () => void;
+  /** Fires when a session actually starts, after the browser's start event. */
+  onStart?: () => void;
+  /** When false nothing is queried, installed or started. */
+  enabled?: boolean;
   /** How often to re-read availability while a download is in progress. */
   progressPollMs?: number;
 }
@@ -135,9 +139,13 @@ export function useLocalSpeechInput({
   onFinalTranscript,
   onInterimTranscript,
   onModelInstalled,
+  onStart,
+  enabled = true,
   progressPollMs = 1000,
 }: UseLocalSpeechInputOptions): UseLocalSpeechInputResult {
   const recognitionCtor = useMemo(getLocalSpeechRecognition, []);
+  // Capability is a property of the browser, not of the editor's toggle, so it
+  // stays true when `enabled` is false and the toggle can be flipped back.
   const [isSupported, setIsSupported] = useState(Boolean(recognitionCtor));
   const [availability, setAvailability] = useState<SpeechAvailability | null>(
     null,
@@ -158,13 +166,15 @@ export function useLocalSpeechInput({
   const onFinalRef = useRef(onFinalTranscript);
   const onInterimRef = useRef(onInterimTranscript);
   const onModelInstalledRef = useRef(onModelInstalled);
+  const onStartRef = useRef(onStart);
   onFinalRef.current = onFinalTranscript;
   onInterimRef.current = onInterimTranscript;
   onModelInstalledRef.current = onModelInstalled;
+  onStartRef.current = onStart;
 
   const readAvailability =
     useCallback(async (): Promise<SpeechAvailability | null> => {
-      if (!recognitionCtor?.available) {
+      if (!enabled || !recognitionCtor?.available) {
         return null;
       }
 
@@ -191,7 +201,7 @@ export function useLocalSpeechInput({
         }
         return null;
       }
-    }, [lang, recognitionCtor]);
+    }, [enabled, lang, recognitionCtor]);
 
   const detach = useCallback(() => {
     const recognition = recognitionRef.current;
@@ -253,9 +263,11 @@ export function useLocalSpeechInput({
     recognition.interimResults = true;
     recognition.processLocally = true;
     recognition.onstart = () => {
-      if (mountedRef.current) {
-        setIsListening(true);
+      if (!mountedRef.current) {
+        return;
       }
+      setIsListening(true);
+      onStartRef.current?.();
     };
     recognition.onend = () => {
       detach();
@@ -333,7 +345,7 @@ export function useLocalSpeechInput({
   // A download in progress is waited out on a bounded interval, whether it was
   // started here or by another tab.
   useEffect(() => {
-    if (availability !== 'downloading') {
+    if (!enabled || availability !== 'downloading') {
       return undefined;
     }
 
@@ -350,7 +362,13 @@ export function useLocalSpeechInput({
     }, progressPollMs);
 
     return () => clearInterval(timer);
-  }, [availability, cancelAutoStart, progressPollMs, readAvailability]);
+  }, [
+    availability,
+    cancelAutoStart,
+    enabled,
+    progressPollMs,
+    readAvailability,
+  ]);
 
   // The model is in place and the visitor asked for it: record. Leaving the
   // waiting state for any other reason must still release the control, or a
@@ -371,7 +389,7 @@ export function useLocalSpeechInput({
   }, [availability, startRecognition]);
 
   const start = useCallback(async () => {
-    if (!recognitionCtor || !isSupported) {
+    if (!enabled || !recognitionCtor || !isSupported) {
       return;
     }
 
@@ -407,6 +425,7 @@ export function useLocalSpeechInput({
   }, [
     availability,
     cancelAutoStart,
+    enabled,
     isPreparing,
     isSupported,
     prepareAndStart,
@@ -446,7 +465,7 @@ export function useLocalSpeechInput({
   useEffect(() => {
     mountedRef.current = true;
 
-    if (recognitionCtor) {
+    if (enabled && recognitionCtor) {
       readAvailability();
     }
 
@@ -454,10 +473,10 @@ export function useLocalSpeechInput({
       mountedRef.current = false;
       abortRef.current();
     };
-  }, [readAvailability, recognitionCtor]);
+  }, [enabled, readAvailability, recognitionCtor]);
 
   return {
-    isSupported,
+    isSupported: enabled && isSupported,
     availability,
     isPreparing,
     isListening,

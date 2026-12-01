@@ -10,7 +10,7 @@ import type { Persona } from '@eeacms/volto-eea-chatbot/ChatBlock/types/interfac
 import { Button, Form } from 'semantic-ui-react';
 import { injectLazyLibs } from '@plone/volto/helpers/Loadable';
 import { trackEvent } from '@eeacms/volto-matomo/utils';
-import { FormattedMessage, useIntl } from 'react-intl';
+import { FormattedMessage, defineMessages, useIntl } from 'react-intl';
 
 import { ChatMessage } from '.';
 import AutoResizeTextarea from '@eeacms/volto-eea-chatbot/ChatBlock/components/AutoResizeTextarea';
@@ -20,6 +20,15 @@ import { useChatController } from '@eeacms/volto-eea-chatbot/ChatBlock/hooks';
 import McpToolSelector from '@eeacms/volto-eea-chatbot/ChatBlock/components/McpToolSelector';
 import AssistantSelector from '@eeacms/volto-eea-chatbot/ChatBlock/components/AssistantSelector';
 import DeepResearchButton from '@eeacms/volto-eea-chatbot/ChatBlock/components/DeepResearchButton';
+import SpeechInputButton from '@eeacms/volto-eea-chatbot/ChatBlock/components/SpeechInputButton';
+import SpeechInputNotice from '@eeacms/volto-eea-chatbot/ChatBlock/components/SpeechInputNotice';
+import { useLocalSpeechInput } from '@eeacms/volto-eea-chatbot/ChatBlock/hooks/useLocalSpeechInput';
+import {
+  appendCommitted,
+  composeSpeechDraft,
+} from '@eeacms/volto-eea-chatbot/ChatBlock/utils/speechDraft';
+import type { SpeechDraftParts } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/speechDraft';
+import { toSpeechLanguage } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/speechLanguages';
 import SVGIcon from '@eeacms/volto-eea-chatbot/ChatBlock/components/Icon';
 import PenIcon from '@eeacms/volto-eea-chatbot/icons/square-pen.svg';
 import StopIcon from '@eeacms/volto-eea-chatbot/icons/stop.svg';
@@ -82,6 +91,48 @@ interface ChatWindowProps {
   initialChatSessionId?: string | null;
   [key: string]: any;
 }
+
+const speechMessages = defineMessages({
+  disclosure: {
+    id: 'Voice input is transcribed on your device by your browser. Your recording is not sent to EEA. The first time you use it, your browser downloads a small speech model for your language.',
+    defaultMessage:
+      'Voice input is transcribed on your device by your browser. Your recording is not sent to EEA. The first time you use it, your browser downloads a small speech model for your language.',
+  },
+  blocked: {
+    id: 'Microphone access is blocked. Allow microphone access in your browser to use voice input.',
+    defaultMessage:
+      'Microphone access is blocked. Allow microphone access in your browser to use voice input.',
+  },
+  noDevice: {
+    id: 'No microphone was found on this device.',
+    defaultMessage: 'No microphone was found on this device.',
+  },
+  installing: {
+    id: 'Downloading the on-device speech model (one-time)…',
+    defaultMessage: 'Downloading the on-device speech model (one-time)…',
+  },
+});
+
+const getSpeechButtonState = ({
+  availability,
+  isPreparing,
+  isListening,
+}: {
+  availability: string | null;
+  isPreparing: boolean;
+  isListening: boolean;
+}): 'idle' | 'preparing' | 'recording' | 'unavailable' => {
+  if (isPreparing) {
+    return 'preparing';
+  }
+  if (isListening) {
+    return 'recording';
+  }
+  if (availability === 'unavailable') {
+    return 'unavailable';
+  }
+  return 'idle';
+};
 
 function ChatWindow({
   block_id,
@@ -227,6 +278,120 @@ function ChatWindow({
   const [draft, setDraft] = useState<string>(() =>
     initialChatSessionId && hasInitialQuery ? initialQuery || '' : '',
   );
+
+  const isSpeechInputEnabled =
+    typeof data.enableSpeechInput !== 'undefined'
+      ? Boolean(data.enableSpeechInput)
+      : true;
+
+  // Dictation contributes to the draft instead of owning it: the base is what
+  // was already typed, and the recogniser composes on top of that.
+  const speechDraftRef = useRef<SpeechDraftParts>({
+    base: '',
+    committed: '',
+  });
+  // Read at the moment a session starts, which can be seconds after the press.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const [hasShownSpeechDisclosure, setHasShownSpeechDisclosure] =
+    useState(false);
+  const [isSpeechDisclosureDismissed, setIsSpeechDisclosureDismissed] =
+    useState(false);
+  const speechLang = toSpeechLanguage(intl.locale);
+
+  const composeSpeechInput = useCallback((interim: string = '') => {
+    setDraft(composeSpeechDraft({ ...speechDraftRef.current, interim }));
+  }, []);
+
+  const trackSpeech = useCallback(
+    (action: string) => {
+      if (!enableMatomoTracking) {
+        return;
+      }
+      trackEvent({
+        category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
+        action,
+        name: speechLang,
+      });
+    },
+    [enableMatomoTracking, persona, speechLang],
+  );
+
+  const {
+    isSupported: isSpeechInputSupported,
+    availability: speechAvailability,
+    isPreparing: isSpeechPreparing,
+    isListening: isSpeechListening,
+    error: speechError,
+    start: startSpeechInput,
+    stop: stopSpeechInput,
+    abort: abortSpeechInput,
+    dismissError: dismissSpeechError,
+  } = useLocalSpeechInput({
+    lang: speechLang,
+    enabled: isSpeechInputEnabled && !isEditMode,
+    onStart: () => {
+      speechDraftRef.current = { base: draftRef.current.trim(), committed: '' };
+      setHasShownSpeechDisclosure(true);
+      trackSpeech('Chatbot: Voice input started');
+    },
+    onFinalTranscript: (transcript: string) => {
+      speechDraftRef.current = appendCommitted(
+        speechDraftRef.current,
+        transcript,
+      );
+      composeSpeechInput();
+    },
+    onInterimTranscript: (transcript: string) => composeSpeechInput(transcript),
+    onModelInstalled: () => trackSpeech('Chatbot: Speech model downloaded'),
+  });
+
+  const resetSpeechDraft = useCallback(() => {
+    speechDraftRef.current = { base: '', committed: '' };
+  }, []);
+
+  const handleSpeechPress = useCallback(() => {
+    if (isSpeechListening) {
+      stopSpeechInput();
+      trackSpeech('Chatbot: Voice input stopped');
+      return;
+    }
+
+    startSpeechInput();
+  }, [isSpeechListening, startSpeechInput, stopSpeechInput, trackSpeech]);
+
+  const handleDraftChange = useCallback(
+    (next: string) => {
+      if (isSpeechListening || isSpeechPreparing) {
+        // Aborting rather than stopping: a graceful stop can still deliver one
+        // final result, which would recompose the draft over what was typed.
+        abortSpeechInput();
+        resetSpeechDraft();
+      }
+      setDraft(next);
+    },
+    [abortSpeechInput, isSpeechListening, isSpeechPreparing, resetSpeechDraft],
+  );
+
+  useEffect(() => {
+    if (isStreaming) {
+      abortSpeechInput();
+      resetSpeechDraft();
+    }
+  }, [abortSpeechInput, isStreaming, resetSpeechDraft]);
+
+  const speechButtonState = getSpeechButtonState({
+    availability: speechAvailability,
+    isPreparing: isSpeechPreparing,
+    isListening: isSpeechListening,
+  });
+  // Absent where the capability is missing or the editor turned it off;
+  // present but disabled where only this language has no model.
+  const showSpeechInput =
+    isSpeechInputEnabled &&
+    !isEditMode &&
+    isSpeechInputSupported &&
+    speechAvailability !== null;
   const chatWindowRef = useRef(null);
   const chatWindowEndRef = useRef(null);
   const hasTrackedContinuationRef = useRef(false);
@@ -314,6 +479,11 @@ function ChatWindow({
 
   const handleClearChat = useCallback(() => {
     hasTrackedContinuationRef.current = false;
+    abortSpeechInput();
+    resetSpeechDraft();
+    dismissSpeechError();
+    setHasShownSpeechDisclosure(false);
+    setIsSpeechDisclosureDismissed(false);
     if (enableMatomoTracking) {
       trackEvent({
         category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
@@ -335,13 +505,22 @@ function ChatWindow({
         urlWithoutParams(window.location, ['chat', 'session', 'query']),
       );
     }
-  }, [clearChat, history]);
+  }, [
+    abortSpeechInput,
+    clearChat,
+    dismissSpeechError,
+    history,
+    resetSpeechDraft,
+  ]);
 
   const handleFormSubmit = useCallback(
     async ({ message }: { message: string }): Promise<boolean> => {
       if (!canSubmitForSelection) {
         return false;
       }
+
+      abortSpeechInput();
+      resetSpeechDraft();
 
       if (
         isSharedView &&
@@ -368,6 +547,8 @@ function ChatWindow({
       persona,
       initialChatSessionId,
       canSubmitForSelection,
+      abortSpeechInput,
+      resetSpeechDraft,
     ],
   );
 
@@ -669,7 +850,8 @@ function ChatWindow({
                 minRows={1}
                 ref={textareaRef}
                 value={draft}
-                onChange={setDraft}
+                onChange={handleDraftChange}
+                isRecording={isSpeechListening}
                 placeholder={
                   messages.length > 0 ? 'Ask follow-up...' : placeholderPrompt
                 }
@@ -680,17 +862,28 @@ function ChatWindow({
                 persona={persona}
                 canSubmit={canSubmitForSelection}
                 sendLeading={
-                  !isEditMode && (
-                    <AssistantSelector
-                      options={assistantOptions}
-                      activeId={activeAssistantId ?? null}
-                      disabled={isStreaming}
-                      onSelect={(id: string) => {
-                        onSelectAssistant?.(id);
-                        textareaRef.current?.focus();
-                      }}
-                    />
-                  )
+                  <>
+                    {!isEditMode && (
+                      <AssistantSelector
+                        options={assistantOptions}
+                        activeId={activeAssistantId ?? null}
+                        disabled={isStreaming}
+                        onSelect={(id: string) => {
+                          abortSpeechInput();
+                          resetSpeechDraft();
+                          onSelectAssistant?.(id);
+                          textareaRef.current?.focus();
+                        }}
+                      />
+                    )}
+                    {showSpeechInput && (
+                      <SpeechInputButton
+                        state={speechButtonState}
+                        disabled={isStreaming}
+                        onPress={handleSpeechPress}
+                      />
+                    )}
+                  </>
                 }
                 onSubmit={handleFormSubmit}
                 availableTools={availableTools}
@@ -760,6 +953,30 @@ function ChatWindow({
                   </>
                 }
               />
+              {showSpeechInput && isSpeechPreparing && (
+                <SpeechInputNotice
+                  message={intl.formatMessage(speechMessages.installing)}
+                />
+              )}
+              {showSpeechInput &&
+                hasShownSpeechDisclosure &&
+                !isSpeechDisclosureDismissed && (
+                  <SpeechInputNotice
+                    message={intl.formatMessage(speechMessages.disclosure)}
+                    onDismiss={() => setIsSpeechDisclosureDismissed(true)}
+                  />
+                )}
+              {showSpeechInput && speechError && (
+                <SpeechInputNotice
+                  kind="alert"
+                  message={intl.formatMessage(
+                    speechError === 'not-allowed'
+                      ? speechMessages.blocked
+                      : speechMessages.noDevice,
+                  )}
+                  onDismiss={dismissSpeechError}
+                />
+              )}
             </Form>
           </>
         )}

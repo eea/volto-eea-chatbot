@@ -113,6 +113,13 @@ const speechMessages = defineMessages({
   },
 });
 
+// Only these two codes are actionable, and each has its own explanation: an
+// unknown code must not be reported as a missing microphone.
+const SPEECH_ERROR_COPY = {
+  'not-allowed': speechMessages.blocked,
+  'audio-capture': speechMessages.noDevice,
+};
+
 const getSpeechButtonState = ({
   availability,
   isPreparing,
@@ -316,11 +323,6 @@ function ChatWindow({
     },
     [enableMatomoTracking, persona?.name, speechLang],
   );
-
-  const speechErrorCopy = {
-    'not-allowed': speechMessages.blocked,
-    'audio-capture': speechMessages.noDevice,
-  };
 
   const {
     isSupported: isSpeechInputSupported,
@@ -533,24 +535,30 @@ function ChatWindow({
       abortSpeechInput();
       resetSpeechDraft();
 
-      if (
-        isSharedView &&
-        !hasTrackedContinuationRef.current &&
-        enableMatomoTracking
-      ) {
+      const isContinuation = isSharedView && !hasTrackedContinuationRef.current;
+      if (isContinuation) {
         hasTrackedContinuationRef.current = true;
-        setHasShownSpeechDisclosure(false);
-        setIsSpeechDisclosureDismissed(false);
-        trackEvent({
-          category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
-          action: 'Shared conversation continued',
-          name: initialChatSessionId || 'Continuation',
-        });
+        if (enableMatomoTracking) {
+          trackEvent({
+            category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
+            action: 'Shared conversation continued',
+            name: initialChatSessionId || 'Continuation',
+          });
+        }
       }
+
       const accepted = (await onSubmit({ message })) !== false;
+
       if (accepted) {
         setShowLandingPage(false);
+        if (isContinuation) {
+          // A continuation is a new conversation, so the disclosure returns.
+          // Not gated on analytics: it is a privacy notice, not a metric.
+          setHasShownSpeechDisclosure(false);
+          setIsSpeechDisclosureDismissed(false);
+        }
       }
+
       return accepted;
     },
     [
@@ -979,13 +987,15 @@ function ChatWindow({
                     onDismiss={() => setIsSpeechDisclosureDismissed(true)}
                   />
                 )}
-              {showSpeechInput && speechErrorCopy[speechError] && (
-                <SpeechInputNotice
-                  kind="alert"
-                  message={intl.formatMessage(speechErrorCopy[speechError])}
-                  onDismiss={dismissSpeechError}
-                />
-              )}
+              {showSpeechInput &&
+                speechError &&
+                SPEECH_ERROR_COPY[speechError] && (
+                  <SpeechInputNotice
+                    kind="alert"
+                    message={intl.formatMessage(SPEECH_ERROR_COPY[speechError])}
+                    onDismiss={dismissSpeechError}
+                  />
+                )}
             </Form>
           </>
         )}

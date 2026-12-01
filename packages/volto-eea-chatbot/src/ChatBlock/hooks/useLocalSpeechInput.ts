@@ -173,6 +173,8 @@ export function useLocalSpeechInput({
   );
   // Whether the pending wait for a model should end in a recording.
   const autoStartRef = useRef(false);
+  // "Stopped" is only honest for a session that actually started.
+  const startedRef = useRef(false);
   const onFinalRef = useRef(onFinalTranscript);
   const onInterimRef = useRef(onInterimTranscript);
   const onModelInstalledRef = useRef(onModelInstalled);
@@ -278,20 +280,27 @@ export function useLocalSpeechInput({
       if (!mountedRef.current) {
         return;
       }
+      startedRef.current = true;
       setIsListening(true);
       onStartRef.current?.();
     };
     recognition.onend = () => {
+      const started = startedRef.current;
+      startedRef.current = false;
       detach();
       if (!mountedRef.current) {
         return;
       }
       setIsListening(false);
       setHasOpenSession(false);
-      onEndRef.current?.();
+      if (started) {
+        onEndRef.current?.();
+      }
     };
     recognition.onresult = handleResult;
     recognition.onerror = (event) => {
+      const started = startedRef.current;
+      startedRef.current = false;
       detach();
       if (!mountedRef.current) {
         return;
@@ -299,8 +308,11 @@ export function useLocalSpeechInput({
       setIsListening(false);
       setHasOpenSession(false);
       handleError(event);
-      // A failure can arrive before `start`, with no `end` to follow it.
-      onEndRef.current?.();
+      // A failure can arrive before `start` and then no `end` follows, so the
+      // end of the session is reported here too — but only if it had started.
+      if (started) {
+        onEndRef.current?.();
+      }
     };
 
     recognitionRef.current = recognition;
@@ -309,6 +321,7 @@ export function useLocalSpeechInput({
     try {
       recognition.start();
     } catch {
+      startedRef.current = false;
       detach();
       setIsListening(false);
       setHasOpenSession(false);
@@ -473,12 +486,15 @@ export function useLocalSpeechInput({
   const abort = useCallback(() => {
     cancelAutoStart();
     const recognition = recognitionRef.current;
-    const wasOpen = Boolean(recognition);
+    const started = startedRef.current;
+    startedRef.current = false;
     detach();
-    setIsListening(false);
-    setHasOpenSession(false);
+    if (mountedRef.current) {
+      setIsListening(false);
+      setHasOpenSession(false);
+    }
     recognition?.abort();
-    if (wasOpen) {
+    if (started && mountedRef.current) {
       onEndRef.current?.();
     }
   }, [cancelAutoStart, detach]);

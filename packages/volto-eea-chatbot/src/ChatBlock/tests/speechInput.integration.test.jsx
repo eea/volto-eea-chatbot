@@ -520,6 +520,53 @@ describe('ChatWindow voice input', () => {
     expect(await screen.findByText(DISCLOSURE)).toBeInTheDocument();
   });
 
+  it('discloses again in a continued conversation even with analytics off', async () => {
+    getSharedChatSession.mockResolvedValueOnce({
+      chat_session_id: 'shared-1',
+      messages: [{ message_id: 1, message: 'Shared answer' }],
+    });
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared answer' },
+    ]);
+
+    renderChat({
+      initialChatSessionId: 'shared-1',
+      enableMatomoTracking: false,
+    });
+
+    const first = await pressMicrophone();
+    act(() => first.emitStart());
+    fireEvent.click(
+      within(await screen.findByRole('status')).getByRole('button', {
+        name: 'Dismiss',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop voice input' }));
+
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'a follow-up' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    const second = await pressMicrophone();
+    act(() => second.emitStart());
+
+    expect(await screen.findByText(DISCLOSURE)).toBeInTheDocument();
+  });
+
+  it('does not report a stop for a session that never started', async () => {
+    renderChat();
+    const recognition = await pressMicrophone();
+
+    // A permission failure arrives before the browser's start event.
+    act(() => recognition.emitError('not-allowed'));
+
+    expect(trackEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'Chatbot: Voice input stopped' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(blockedCopy);
+  });
+
   it('tracks dictation without ever sending the transcript', async () => {
     renderChat();
     const recognition = await pressMicrophone();

@@ -116,6 +116,8 @@ export interface UseLocalSpeechInputOptions {
   onModelInstalled?: () => void;
   /** Fires when a session actually starts, after the browser's start event. */
   onStart?: () => void;
+  /** Fires once when a session ends for any reason: stop, failure or abort. */
+  onEnd?: () => void;
   /** When false nothing is queried, installed or started. */
   enabled?: boolean;
   /** How often to re-read availability while a download is in progress. */
@@ -127,6 +129,7 @@ export interface UseLocalSpeechInputResult {
   availability: SpeechAvailability | null;
   isPreparing: boolean;
   isListening: boolean;
+  hasOpenSession: boolean;
   error: string | null;
   start: () => Promise<void>;
   stop: () => void;
@@ -140,6 +143,7 @@ export function useLocalSpeechInput({
   onInterimTranscript,
   onModelInstalled,
   onStart,
+  onEnd,
   enabled = true,
   progressPollMs = 1000,
 }: UseLocalSpeechInputOptions): UseLocalSpeechInputResult {
@@ -152,6 +156,12 @@ export function useLocalSpeechInput({
   );
   const [isPreparing, setIsPreparing] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  /**
+   * True from construction until the browser ends the session. A graceful stop
+   * clears `isListening` immediately but keeps this true, because a final
+   * result can still arrive and must not be able to overwrite typed text.
+   */
+  const [hasOpenSession, setHasOpenSession] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
@@ -167,10 +177,12 @@ export function useLocalSpeechInput({
   const onInterimRef = useRef(onInterimTranscript);
   const onModelInstalledRef = useRef(onModelInstalled);
   const onStartRef = useRef(onStart);
+  const onEndRef = useRef(onEnd);
   onFinalRef.current = onFinalTranscript;
   onInterimRef.current = onInterimTranscript;
   onModelInstalledRef.current = onModelInstalled;
   onStartRef.current = onStart;
+  onEndRef.current = onEnd;
 
   const readAvailability =
     useCallback(async (): Promise<SpeechAvailability | null> => {
@@ -271,26 +283,35 @@ export function useLocalSpeechInput({
     };
     recognition.onend = () => {
       detach();
-      if (mountedRef.current) {
-        setIsListening(false);
+      if (!mountedRef.current) {
+        return;
       }
+      setIsListening(false);
+      setHasOpenSession(false);
+      onEndRef.current?.();
     };
     recognition.onresult = handleResult;
     recognition.onerror = (event) => {
       detach();
-      if (mountedRef.current) {
-        setIsListening(false);
-        handleError(event);
+      if (!mountedRef.current) {
+        return;
       }
+      setIsListening(false);
+      setHasOpenSession(false);
+      handleError(event);
+      // A failure can arrive before `start`, with no `end` to follow it.
+      onEndRef.current?.();
     };
 
     recognitionRef.current = recognition;
+    setHasOpenSession(true);
 
     try {
       recognition.start();
     } catch {
       detach();
       setIsListening(false);
+      setHasOpenSession(false);
     }
   }, [detach, handleError, handleResult, lang, recognitionCtor]);
 
@@ -452,9 +473,14 @@ export function useLocalSpeechInput({
   const abort = useCallback(() => {
     cancelAutoStart();
     const recognition = recognitionRef.current;
+    const wasOpen = Boolean(recognition);
     detach();
     setIsListening(false);
+    setHasOpenSession(false);
     recognition?.abort();
+    if (wasOpen) {
+      onEndRef.current?.();
+    }
   }, [cancelAutoStart, detach]);
 
   const dismissError = useCallback(() => setError(null), []);
@@ -480,6 +506,7 @@ export function useLocalSpeechInput({
     availability,
     isPreparing,
     isListening,
+    hasOpenSession,
     error,
     start,
     stop,

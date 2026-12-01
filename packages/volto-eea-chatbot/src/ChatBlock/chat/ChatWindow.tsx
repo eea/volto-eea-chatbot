@@ -314,14 +314,20 @@ function ChatWindow({
         name: speechLang,
       });
     },
-    [enableMatomoTracking, persona, speechLang],
+    [enableMatomoTracking, persona?.name, speechLang],
   );
+
+  const speechErrorCopy = {
+    'not-allowed': speechMessages.blocked,
+    'audio-capture': speechMessages.noDevice,
+  };
 
   const {
     isSupported: isSpeechInputSupported,
     availability: speechAvailability,
     isPreparing: isSpeechPreparing,
     isListening: isSpeechListening,
+    hasOpenSession: isSpeechSessionOpen,
     error: speechError,
     start: startSpeechInput,
     stop: stopSpeechInput,
@@ -344,6 +350,7 @@ function ChatWindow({
     },
     onInterimTranscript: (transcript: string) => composeSpeechInput(transcript),
     onModelInstalled: () => trackSpeech('Chatbot: Speech model downloaded'),
+    onEnd: () => trackSpeech('Chatbot: Voice input stopped'),
   });
 
   const resetSpeechDraft = useCallback(() => {
@@ -353,16 +360,15 @@ function ChatWindow({
   const handleSpeechPress = useCallback(() => {
     if (isSpeechListening) {
       stopSpeechInput();
-      trackSpeech('Chatbot: Voice input stopped');
       return;
     }
 
     startSpeechInput();
-  }, [isSpeechListening, startSpeechInput, stopSpeechInput, trackSpeech]);
+  }, [isSpeechListening, startSpeechInput, stopSpeechInput]);
 
   const handleDraftChange = useCallback(
     (next: string) => {
-      if (isSpeechListening || isSpeechPreparing) {
+      if (isSpeechSessionOpen || isSpeechPreparing) {
         // Aborting rather than stopping: a graceful stop can still deliver one
         // final result, which would recompose the draft over what was typed.
         abortSpeechInput();
@@ -370,7 +376,12 @@ function ChatWindow({
       }
       setDraft(next);
     },
-    [abortSpeechInput, isSpeechListening, isSpeechPreparing, resetSpeechDraft],
+    [
+      abortSpeechInput,
+      isSpeechPreparing,
+      isSpeechSessionOpen,
+      resetSpeechDraft,
+    ],
   );
 
   useEffect(() => {
@@ -528,6 +539,8 @@ function ChatWindow({
         enableMatomoTracking
       ) {
         hasTrackedContinuationRef.current = true;
+        setHasShownSpeechDisclosure(false);
+        setIsSpeechDisclosureDismissed(false);
         trackEvent({
           category: persona?.name ? `Chatbot - ${persona.name}` : 'Chatbot',
           action: 'Shared conversation continued',
@@ -966,14 +979,10 @@ function ChatWindow({
                     onDismiss={() => setIsSpeechDisclosureDismissed(true)}
                   />
                 )}
-              {showSpeechInput && speechError && (
+              {showSpeechInput && speechErrorCopy[speechError] && (
                 <SpeechInputNotice
                   kind="alert"
-                  message={intl.formatMessage(
-                    speechError === 'not-allowed'
-                      ? speechMessages.blocked
-                      : speechMessages.noDevice,
-                  )}
+                  message={intl.formatMessage(speechErrorCopy[speechError])}
                   onDismiss={dismissSpeechError}
                 />
               )}

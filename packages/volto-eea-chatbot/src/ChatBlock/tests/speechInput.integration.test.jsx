@@ -449,6 +449,77 @@ describe('ChatWindow voice input', () => {
     );
   });
 
+  it('aborts an open session when the visitor types before the engine has ended it', async () => {
+    renderChat();
+    const recognition = await pressMicrophone();
+    act(() => recognition.emitStart());
+    // A real engine flushes its last result asynchronously after a stop.
+    recognition.stop = vi.fn();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop voice input' }));
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'typed after stop' },
+    });
+
+    expect(recognition.abort).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByRole('textbox')).toHaveValue('typed after stop'),
+    );
+  });
+
+  it('reports the end of a session that ended on its own', async () => {
+    renderChat();
+    const recognition = await pressMicrophone();
+    act(() => recognition.emitStart());
+
+    act(() => recognition.emitError('no-speech'));
+
+    expect(trackEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'Chatbot: Voice input stopped' }),
+    );
+  });
+
+  it('stays silent for an actionable code it does not know', async () => {
+    renderChat();
+    const recognition = await pressMicrophone();
+    act(() => recognition.emitStart());
+
+    act(() => recognition.emitError('service-not-allowed'));
+
+    expect(screen.queryByRole('alert')).toBe(null);
+  });
+
+  it('discloses again in a conversation continued from a shared link', async () => {
+    getSharedChatSession.mockResolvedValueOnce({
+      chat_session_id: 'shared-1',
+      messages: [{ message_id: 1, message: 'Shared answer' }],
+    });
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared answer' },
+    ]);
+
+    renderChat({ initialChatSessionId: 'shared-1' });
+
+    const first = await pressMicrophone();
+    act(() => first.emitStart());
+    fireEvent.click(
+      within(await screen.findByRole('status')).getByRole('button', {
+        name: 'Dismiss',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop voice input' }));
+
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'a follow-up' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    const second = await pressMicrophone();
+    act(() => second.emitStart());
+
+    expect(await screen.findByText(DISCLOSURE)).toBeInTheDocument();
+  });
+
   it('tracks dictation without ever sending the transcript', async () => {
     renderChat();
     const recognition = await pressMicrophone();

@@ -33,21 +33,53 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
+#. Default: "Change assistant: {name}"
+#: ChatBlock/components/AssistantSelector
+msgid "Change assistant: {name}"
+msgstr ""
+
 #. Default: "Checking this answer against {count, plural, one {# source} other {# sources}}…"
 #: ChatBlock/components/HalloumiFeedback
 msgid "Checking this answer against {count, plural, one {# source} other {# sources}}…"
 msgstr ""
 
+#. Default: "Copied!"
+#: ChatBlock/components/UserActionsToolbar
+msgid "Copied!"
+msgstr ""
+
+#. Default: "Copy"
+#: ChatBlock/components/UserActionsToolbar
+msgid "Copy"
+msgstr ""
+
 #. Default: "Deep research"
 #: AISearchInput/components/DeepResearchToggle
 #: AISearchInput/messages
+#: ChatBlock/components/DeepResearchButton
 msgid "Deep research"
 msgstr ""
 
 #. Default: "Deep research on"
 #: AISearchInput/components/DeepResearchToggle
 #: AISearchInput/messages
+#: ChatBlock/components/DeepResearchButton
 msgid "Deep research on"
+msgstr ""
+
+#. Default: "Dismiss"
+#: ChatBlock/components/SpeechInputNotice
+msgid "Dismiss"
+msgstr ""
+
+#. Default: "Downloading the on-device speech model (one-time)…"
+#: ChatBlock/chat/ChatWindow
+msgid "Downloading the on-device speech model (one-time)…"
+msgstr ""
+
+#. Default: "Export conversation"
+#: ChatBlock/components/ChatExportDropdown
+msgid "Export conversation"
 msgstr ""
 
 #. Default: "Fact-check AI answer"
@@ -80,15 +112,50 @@ msgstr ""
 msgid "Gathering the cited documents…"
 msgstr ""
 
+#. Default: "Generating..."
+#: ChatBlock/components/ChatExportDropdown
+msgid "Generating..."
+msgstr ""
+
+#. Default: "Internal Search is always active"
+#: ChatBlock/components/McpToolSelector
+msgid "Internal Search is always active"
+msgstr ""
+
 #. Default: "Invalid assistant page URL."
 #: AISearchInput/AISearchInputView
 #: AISearchInput/messages
 msgid "Invalid assistant page URL."
 msgstr ""
 
+#. Default: "Link copied!"
+#: ChatBlock/components/UserActionsToolbar
+msgid "Link copied!"
+msgstr ""
+
+#. Default: "Loading shared conversation..."
+#: ChatBlock/chat/ChatWindow
+msgid "Loading shared conversation..."
+msgstr ""
+
+#. Default: "Microphone access is blocked. Allow microphone access in your browser to use voice input."
+#: ChatBlock/chat/ChatWindow
+msgid "Microphone access is blocked. Allow microphone access in your browser to use voice input."
+msgstr ""
+
+#. Default: "No microphone was found on this device."
+#: ChatBlock/chat/ChatWindow
+msgid "No microphone was found on this device."
+msgstr ""
+
 #. Default: "Please allow a few minutes for claim verification when many references are involved."
 #: ChatBlock/components/HalloumiFeedback
 msgid "Please allow a few minutes for claim verification when many references are involved."
+msgstr ""
+
+#. Default: "Preparing voice input"
+#: ChatBlock/components/SpeechInputButton
+msgid "Preparing voice input"
 msgstr ""
 
 #. Default: "Retry Fact-check AI answer"
@@ -106,11 +173,47 @@ msgstr ""
 msgid "Send"
 msgstr ""
 
+#. Default: "Share conversation"
+#: ChatBlock/components/UserActionsToolbar
+msgid "Share conversation"
+msgstr ""
+
+#. Default: "Some earlier messages could not be carried over"
+#: ChatBlock/chat/ChatWindow
+msgid "Some earlier messages could not be carried over"
+msgstr ""
+
+#. Default: "Some earlier messages could not be included"
+#: ChatBlock/chat/ChatWindow
+msgid "Some earlier messages could not be included"
+msgstr ""
+
+#. Default: "Some earlier messages could not be included in the shared link"
+#: ChatBlock/components/UserActionsToolbar
+msgid "Some earlier messages could not be included in the shared link"
+msgstr ""
+
+#. Default: "Start a new conversation"
+#: ChatBlock/chat/ChatWindow
+#: ChatBlock/components/UserActionsToolbar
+msgid "Start a new conversation"
+msgstr ""
+
+#. Default: "Start voice input"
+#: ChatBlock/components/SpeechInputButton
+msgid "Start voice input"
+msgstr ""
+
 #. Default: "Stop generating"
 #: ChatBlock/chat/AIMessage
 #: ChatBlock/chat/ChatWindow
 #: ChatBlock/components/AutoResizeTextarea
 msgid "Stop generating"
+msgstr ""
+
+#. Default: "Stop voice input"
+#: ChatBlock/components/SpeechInputButton
+msgid "Stop voice input"
 msgstr ""
 
 #. Default: "Submit Feedback"
@@ -152,6 +255,41 @@ msgstr ""
 #. Default: "This is taking longer than usual. You can cancel, or let it keep running."
 #: ChatBlock/components/HalloumiFeedback
 msgid "This is taking longer than usual. You can cancel, or let it keep running."
+msgstr ""
+
+#. Default: "This shared conversation could not be found or is private."
+#: ChatBlock/chat/ChatWindow
+msgid "This shared conversation could not be found or is private."
+msgstr ""
+
+#. Default: "Tools & MCP Connectors"
+#: ChatBlock/components/McpToolSelector
+msgid "Tools & MCP Connectors"
+msgstr ""
+
+#. Default: "Tools ({count})"
+#: ChatBlock/components/McpToolSelector
+msgid "Tools ({count})"
+msgstr ""
+
+#. Default: "Use"
+#: ChatBlock/components/McpToolProposal
+msgid "Use"
+msgstr ""
+
+#. Default: "Voice input is transcribed on your device by your browser. Your recording is not sent to EEA. The first time you use it, your browser downloads a small speech model for your language."
+#: ChatBlock/chat/ChatWindow
+msgid "Voice input is transcribed on your device by your browser. Your recording is not sent to EEA. The first time you use it, your browser downloads a small speech model for your language."
+msgstr ""
+
+#. Default: "Voice input isn't available for this language on this device."
+#: ChatBlock/components/SpeechInputButton
+msgid "Voice input isn't available for this language on this device."
+msgstr ""
+
+#. Default: "You are viewing a shared conversation. Ask a follow-up to continue in your own chat."
+#: ChatBlock/chat/ChatWindow
+msgid "You are viewing a shared conversation. Ask a follow-up to continue in your own chat."
 msgstr ""
 
 #. Default: "{seconds}s elapsed"

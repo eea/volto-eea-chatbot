@@ -188,6 +188,7 @@ export function ChatBlockSchema({ assistants, data = {} }) {
           ...(data.enableFeedback ? ['feedbackReasons'] : []),
           'enableDownload',
           'enableShare',
+          'enableSpeechInput',
           'enableToolSelection',
           ...(data.enableToolSelection
             ? ['allowedTools', 'defaultEnabledTools']
@@ -545,6 +546,13 @@ range is from 0 to 100`,
         default: true,
         description:
           'Allow users to share conversations via a public shareable link.',
+      },
+      enableSpeechInput: {
+        title: 'Enable voice input',
+        type: 'boolean',
+        default: true,
+        description:
+          "Allow visitors to dictate into the message box. Recognition runs on the visitor's device; the microphone is only shown where the browser can do that.",
       },
       enableToolSelection: {
         title: 'Enable tool selection',

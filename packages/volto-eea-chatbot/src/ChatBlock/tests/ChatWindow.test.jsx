@@ -81,7 +81,8 @@ vi.mock(
             sendLeading,
             canSubmit = true,
             onSubmit,
-            initialValue,
+            value,
+            onChange,
           },
           ref,
         ) => (
@@ -90,7 +91,8 @@ vi.mock(
               ref={ref}
               data-testid="autoresize-textarea"
               placeholder={placeholder}
-              defaultValue={initialValue}
+              value={value ?? ''}
+              onChange={(e) => onChange?.(e.target.value)}
             />
             {sendLeading && (
               <div data-testid="mock-send-leading">{sendLeading}</div>

@@ -4,12 +4,24 @@ import '@testing-library/jest-dom';
 
 import ChatBlockView from '@eeacms/volto-eea-chatbot/ChatBlock/ChatBlockView';
 
-// Mock withOnyxData to transparently pass props through
+const { mockOnyxState } = vi.hoisted(() => ({
+  mockOnyxState: { callback: null },
+}));
+
+// Mock withOnyxData to transparently pass props through while capturing its callback
 vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/hocs/withOnyxData', () => {
-  return { default: (_callback) => (Component) => Component };
+  return {
+    default: (callback) => (Component) => {
+      mockOnyxState.callback = callback;
+      return Component;
+    },
+  };
 });
 
 vi.mock('superagent', () => ({
+  default: {
+    get: vi.fn().mockReturnValue({ type: vi.fn().mockReturnThis() }),
+  },
   get: vi.fn().mockReturnValue({ type: vi.fn().mockReturnThis() }),
 }));
 
@@ -20,6 +32,9 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/chat', () => ({
     block_id,
     initialQuery,
     initialDeepResearch,
+    initialChatSessionId,
+    assistantOptions,
+    activeAssistantId,
   }) => (
     <div
       data-testid="chat-window"
@@ -28,6 +43,15 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/chat', () => ({
       data-block-id={block_id}
       data-initial-query={initialQuery || ''}
       data-initial-deep-research={initialDeepResearch || ''}
+      data-initial-chat-session-id={initialChatSessionId || ''}
+      data-assistant-options={
+        Array.isArray(assistantOptions)
+          ? assistantOptions
+              .map((option) => `${option.id}:${option.name}`)
+              .join(',')
+          : ''
+      }
+      data-active-assistant-id={activeAssistantId || ''}
     >
       ChatWindow
     </div>
@@ -138,16 +162,18 @@ describe('ChatBlockView', () => {
     );
   });
 
-  it('passes empty initialQuery when no query param', () => {
+  it('passes initialChatSessionId from URL param to ChatWindow', () => {
     const props = {
       ...defaultProps,
       assistantData: { id: 42, name: 'My Assistant' },
-      location: { search: '' },
+      location: {
+        search: '?chat=46277749-db60-44f2-9de1-c5dca2eb68fa',
+      },
     };
     render(<ChatBlockView {...props} />);
     expect(screen.getByTestId('chat-window')).toHaveAttribute(
-      'data-initial-query',
-      '',
+      'data-initial-chat-session-id',
+      '46277749-db60-44f2-9de1-c5dca2eb68fa',
     );
   });
 

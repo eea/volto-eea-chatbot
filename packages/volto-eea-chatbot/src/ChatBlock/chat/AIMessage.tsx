@@ -300,13 +300,18 @@ export function AIMessage({
   isLastMessage,
   className = '',
   chatWindowEndRef,
-  showTools,
   hideSourcesTab,
   extraRemarkPlugins,
   extraMarkdownComponents,
   extraRehypePlugins,
   stopButton,
   onCancel,
+  chatSessionId,
+  onNewChat,
+  enableDownload,
+  enableShare,
+  enableReadAloud,
+  allMessages,
 }: ChatMessageProps) {
   const [allToolsDisplayed, setAllToolsDisplayed] = useState(false);
   const [messageDisplayed, setMessageDisplayed] = useState(false);
@@ -316,6 +321,8 @@ export function AIMessage({
   const [forceHalloumi, setForceHallomi] = useState(qualityCheck === 'enabled');
   const [verificationTriggered, setVerificationTriggered] = useState(false);
   const [isMessageVerified, setIsMessageVerified] = useState(false);
+
+  const isAnswerStreaming = Boolean(isLoading) && Boolean(isLastMessage);
 
   useScrollonStream({
     bottomRef: chatWindowEndRef,
@@ -591,7 +598,6 @@ export function AIMessage({
         {toolGroups.length > 0 && (
           <MultiToolRenderer
             toolGroups={toolGroups}
-            showTools={showTools}
             onAllToolsDisplayed={onAllToolsDisplayed}
             message={message}
             libs={libs}
@@ -707,14 +713,21 @@ export function AIMessage({
         />
       )}
 
-      {/* User actions toolbar (feedback, copy, etc) */}
-      {!isLoading && (
+      {/* User actions toolbar (feedback, copy, share, download, new chat) */}
+      {!isAnswerStreaming && (
         <UserActionsToolbar
           message={message}
+          allMessages={allMessages}
+          chatSessionId={chatSessionId}
+          onNewChat={onNewChat}
+          enableDownload={enableDownload}
+          enableShare={enableShare}
+          enableReadAloud={enableReadAloud}
           enableFeedback={enableFeedback}
           feedbackReasons={feedbackReasons}
           enableMatomoTracking={enableMatomoTracking}
           persona={persona}
+          isLoading={isAnswerStreaming}
         />
       )}
 

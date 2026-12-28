@@ -1,5 +1,4 @@
 import type { Packet, OnyxDocument } from './streamingModels';
-import { PacketType } from './streamingModels';
 
 export type FeedbackType = 'like' | 'dislike';
 
@@ -163,7 +162,6 @@ export interface ChatMessageProps {
   className?: string;
   chatWindowRef?: React.RefObject<HTMLDivElement>;
   chatWindowEndRef?: React.RefObject<HTMLDivElement>;
-  showTools?: PacketType[];
   /**
    * Hide the classic "Sources" tab, sidebar and inline source list for this
    * presentation (the answer text still renders, and any injected markdown
@@ -179,10 +177,31 @@ export interface ChatMessageProps {
   extraRehypePlugins?: any[];
   stopButton?: 'disabled' | 'input' | 'floating' | 'message_loader';
   onCancel?: () => void;
+  chatSessionId?: string | null;
+  onNewChat?: () => void;
+  enableDownload?: boolean;
+  enableShare?: boolean;
+  enableReadAloud?: boolean;
+  allMessages?: Message[];
+}
+
+export interface ToolSnapshot {
+  id: number;
+  name: string;
+  display_name: string;
+  description?: string;
+  in_code_tool_id?: string | null;
+  mcp_server_id?: number | null;
+  enabled?: boolean;
+  chat_selectable?: boolean;
+  agent_creation_selectable?: boolean;
+  default_enabled?: boolean;
+  [key: string]: any;
 }
 
 export interface Persona {
   id: number;
   name: string;
   description?: string;
+  tools?: ToolSnapshot[];
 }

@@ -1,5 +1,12 @@
-import { PacketType } from './types/streamingModels';
+import { DEFAULT_SEED_QUESTIONS_COUNT } from './utils/seedQuestions';
+import {
+  normalizeAdditionalAssistants,
+  parseAssistantId,
+} from './utils/assistantSelection';
 
+export { normalizeAdditionalAssistants };
+
+// Schema for ChatBlock
 const ScoreRangeSchema = {
   title: 'Score Range',
   fieldsets: [
@@ -58,11 +65,75 @@ const ScoreRangeSchema = {
     },
   },
 };
-export function ChatBlockSchema({ assistants, data }) {
+export function getAvailableToolsForAssistants(assistants, selectedIds = []) {
+  if (!Array.isArray(assistants)) {
+    return [];
+  }
+
+  const normalizedIds = Array.isArray(selectedIds)
+    ? selectedIds
+        .filter((id) => id !== undefined && id !== null && id !== '')
+        .map((id) => id.toString())
+    : [];
+
+  const matchedWithTools = [];
+  const seenAssistantIds = new Set();
+  normalizedIds.forEach((id) => {
+    if (seenAssistantIds.has(id)) {
+      return;
+    }
+    const match = assistants.find((a) => a?.id?.toString() === id);
+    if (match && Array.isArray(match.tools)) {
+      seenAssistantIds.add(id);
+      matchedWithTools.push(match);
+    }
+  });
+
+  const sourceAssistants =
+    matchedWithTools.length > 0 ? matchedWithTools : assistants;
+
+  const seenToolIds = new Set();
+  const tools = [];
+  sourceAssistants.forEach((assistant) => {
+    (Array.isArray(assistant?.tools) ? assistant.tools : []).forEach((tool) => {
+      if (tool && tool.chat_selectable !== false && !seenToolIds.has(tool.id)) {
+        seenToolIds.add(tool.id);
+        tools.push(tool);
+      }
+    });
+  });
+
+  return tools;
+}
+
+export function ChatBlockSchema({ assistants, data = {} }) {
   const assistantChoices = () =>
     Array.isArray(assistants)
       ? assistants.map(({ id, name }) => [id.toString(), name])
       : [];
+
+  const defaultAssistantId = parseAssistantId(data.assistant);
+
+  const additionalAssistantChoices = () =>
+    assistantChoices().filter(([id]) => id !== defaultAssistantId);
+
+  const selectedAssistantIds = [
+    data.assistant,
+    ...normalizeAdditionalAssistants(
+      data.additionalAssistants,
+      defaultAssistantId,
+    ),
+  ];
+
+  const toolChoices = () =>
+    getAvailableToolsForAssistants(assistants, selectedAssistantIds).map(
+      (t) => [
+        t.id.toString(),
+        t.mcp_server_id
+          ? `${t.display_name || t.name} (MCP)`
+          : t.display_name || t.name,
+      ],
+    );
 
   return {
     title: 'Chatbot',
@@ -73,16 +144,24 @@ export function ChatBlockSchema({ assistants, data }) {
         fields: [
           'chatTitle',
           'assistant',
+          'additionalAssistants',
           'qgenAsistantId',
           'placeholderPrompt',
           'height',
+          'enableGeneratedSeedQuestions',
+          ...(data.enableGeneratedSeedQuestions
+            ? ['seedQuestionsTopics', 'seedQuestionsCount']
+            : []),
           'enableStarterPrompts',
           ...(data.enableStarterPrompts ? ['starterPrompts'] : []),
+          ...(data.enableGeneratedSeedQuestions
+            ? []
+            : ['showAssistantPrompts']),
           'starterPromptsHeading',
           'starterPromptsPosition',
-          'showAssistantPrompts',
           'enableQgen',
           'deepResearch',
+          'contextBudgetChars',
           'enableShowTotalFailMessage',
           ...(data.enableShowTotalFailMessage ? ['totalFailMessage'] : []),
           'qualityCheck',
@@ -101,8 +180,15 @@ export function ChatBlockSchema({ assistants, data }) {
             : []),
           'enableFeedback',
           ...(data.enableFeedback ? ['feedbackReasons'] : []),
+          'enableDownload',
+          'enableShare',
+          'enableSpeechInput',
+          'enableReadAloud',
+          'enableToolSelection',
+          ...(data.enableToolSelection
+            ? ['allowedTools', 'defaultEnabledTools']
+            : []),
           'stopButton',
-          'showTools',
           'enableMatomoTracking',
           'scrollToInput',
           'showAssistantTitle',
@@ -158,9 +244,25 @@ export function ChatBlockSchema({ assistants, data }) {
           ['user_off', 'User choice, off by default'],
         ],
       },
+      contextBudgetChars: {
+        title: 'Context carry-over limit',
+        type: 'number',
+        description:
+          'Maximum number of characters of earlier conversation carried into a new session when continuing a shared conversation or switching assistant. Leave empty to use the site default.',
+      },
       assistant: {
         title: 'Assistant',
         choices: assistantChoices(),
+      },
+      additionalAssistants: {
+        title: 'Additional assistants',
+        description:
+          'Select additional assistants visitors can switch to. The default assistant is always offered and comes first; these are offered after it in this order.',
+        type: 'array',
+        items: {
+          type: 'string',
+          choices: additionalAssistantChoices(),
+        },
       },
       qgenAsistantId: {
         title: 'QAssistant',
@@ -322,12 +424,48 @@ range is from 0 to 100`,
           'Too many follow-up questions needed',
         ],
       },
+      enableGeneratedSeedQuestions: {
+        title: 'Generate seed questions',
+        type: 'boolean',
+        default: false,
+        description:
+          'Randomly generate seed questions from the related questions generator for the active knowledge base.',
+      },
+      seedQuestionsTopics: {
+        title: 'Seed questions topics',
+        description: 'Add topics to evenly distribute questions across.',
+        widget: 'object_list',
+        schema: {
+          title: 'Topic',
+          fieldsets: [
+            {
+              id: 'default',
+              title: 'Default',
+              fields: ['topic'],
+            },
+          ],
+          properties: {
+            topic: {
+              title: 'Topic',
+              type: 'string',
+            },
+          },
+          required: ['topic'],
+        },
+      },
+      seedQuestionsCount: {
+        title: 'Number of seed questions',
+        description: 'Total number of seed questions to generate (e.g. 4).',
+        type: 'number',
+        default: DEFAULT_SEED_QUESTIONS_COUNT,
+      },
       enableStarterPrompts: {
         title: 'Enable custom starter prompts',
         type: 'boolean',
         default: false,
-        description:
-          'Define custom clickable messages to initiate a chat with the assistant.',
+        description: data.enableGeneratedSeedQuestions
+          ? 'Define custom clickable messages shown to visitors until generated questions are available.'
+          : 'Define custom clickable messages to initiate a chat with the assistant.',
       },
       starterPrompts: {
         title: 'Starter prompts',
@@ -384,13 +522,53 @@ range is from 0 to 100`,
           'Enable tracking of user interactions via Matomo Analytics. When enabled, the chatbot will send events for: ' +
           'starter prompt clicks, user-submitted questions, clicks on related questions, and feedback on answers (positive/negative).',
       },
-      showTools: {
-        title: 'Show tools',
-        type: 'string',
-        choices: [
-          [PacketType.SEARCH_TOOL_START, 'Search tool'],
-          [PacketType.REASONING_START, 'Reasoning tool'],
-        ],
+      enableDownload: {
+        title: 'Enable download',
+        type: 'boolean',
+        default: false,
+        description:
+          'Allow users to export and download conversations as Markdown, Word (DOCX), HTML, or PDF.',
+      },
+      enableShare: {
+        title: 'Enable share conversation',
+        type: 'boolean',
+        default: false,
+        description:
+          'Allow users to share conversations via a public shareable link.',
+      },
+      enableSpeechInput: {
+        title: 'Enable voice input',
+        type: 'boolean',
+        default: false,
+        description:
+          "Allow visitors to dictate into the message box. Recognition runs on the visitor's device; the microphone is only shown where the browser can do that.",
+      },
+      enableReadAloud: {
+        title: 'Enable read aloud',
+        type: 'boolean',
+        default: false,
+        description:
+          "Allow visitors to listen to assistant answers using the browser's on-device voices.",
+      },
+      enableToolSelection: {
+        title: 'Enable tool selection',
+        type: 'boolean',
+        default: false,
+        description:
+          'Allow users to enable or disable tools and MCP connectors from the chat UI.',
+      },
+      allowedTools: {
+        title: 'Exposed tools',
+        description:
+          'Select which tools and MCP connectors to expose to users in the tools dropdown. If none selected, all tools configured on the assistant are exposed.',
+        choices: toolChoices(),
+        isMulti: true,
+      },
+      defaultEnabledTools: {
+        title: 'Default active tools',
+        description:
+          'Select which exposed tools are enabled by default for new conversations. If none selected, only internal search is active by default.',
+        choices: toolChoices(),
         isMulti: true,
       },
       placeholderPrompt: {

@@ -5,7 +5,7 @@ import SidebarPortal from '@plone/volto/components/manage/Sidebar/SidebarPortal'
 import BlockDataForm from '@plone/volto/components/manage/Form/BlockDataForm';
 
 import ChatBlockView from './ChatBlockView';
-import { ChatBlockSchema } from './schema';
+import { ChatBlockSchema, normalizeAdditionalAssistants } from './schema';
 import withOnyxData from './hocs/withOnyxData';
 
 const ChatBlockEdit = (props) => {
@@ -16,6 +16,29 @@ const ChatBlockEdit = (props) => {
     [assistants, data],
   );
 
+  function onChangeField(id, value) {
+    const nextData = {
+      ...props.data,
+      [id]: value,
+    };
+
+    if (id === 'assistant') {
+      if (props.data?.additionalAssistants !== undefined) {
+        nextData.additionalAssistants = normalizeAdditionalAssistants(
+          props.data.additionalAssistants,
+          value,
+        );
+      }
+    } else if (id === 'additionalAssistants') {
+      nextData.additionalAssistants = normalizeAdditionalAssistants(
+        value,
+        props.data?.assistant,
+      );
+    }
+
+    onChangeBlock(props.block, nextData);
+  }
+
   return (
     <div>
       <ChatBlockView {...props} isEditMode />
@@ -25,13 +48,8 @@ const ChatBlockEdit = (props) => {
           title={schema.title}
           block={block}
           onChangeBlock={onChangeBlock}
-          onChangeField={(id, value) => {
-            onChangeBlock(props.block, {
-              ...props.data,
-              [id]: value,
-            });
-          }}
-          formData={props.data}
+          onChangeField={onChangeField}
+          formData={data}
         />
       </SidebarPortal>
     </div>

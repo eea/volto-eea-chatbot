@@ -14,8 +14,22 @@ import { Provider } from 'react-intl-redux';
 import UserActionsToolbar from '@eeacms/volto-eea-chatbot/ChatBlock/components/UserActionsToolbar';
 
 import { trackEvent } from '@eeacms/volto-matomo/utils';
+import { shareChatSession } from '@eeacms/volto-eea-chatbot/ChatBlock/services/chatSessionService';
 
 vi.mock('@eeacms/volto-matomo/utils', () => ({ trackEvent: vi.fn() }));
+
+vi.mock(
+  '@eeacms/volto-eea-chatbot/ChatBlock/services/chatSessionService',
+  async () => {
+    const actual = await vi.importActual(
+      '@eeacms/volto-eea-chatbot/ChatBlock/services/chatSessionService',
+    );
+    return {
+      ...actual,
+      shareChatSession: vi.fn().mockResolvedValue({ ok: true, partial: false }),
+    };
+  },
+);
 
 const mockStore = configureStore();
 
@@ -63,6 +77,8 @@ describe('UserActionsToolbar', () => {
         message: 'Test message content',
       },
       enableFeedback: false,
+      enableDownload: true,
+      enableShare: true,
     };
 
     const component = renderComponent(props);
@@ -78,6 +94,8 @@ describe('UserActionsToolbar', () => {
       },
       enableFeedback: true,
       feedbackReasons: ['Incorrect', 'Unhelpful'],
+      enableDownload: true,
+      enableShare: true,
     };
 
     const component = renderComponent(props);
@@ -93,6 +111,8 @@ describe('UserActionsToolbar', () => {
       },
       className: 'custom-toolbar',
       enableFeedback: false,
+      enableDownload: true,
+      enableShare: true,
     };
 
     const component = renderComponent(props);
@@ -215,6 +235,8 @@ describe('UserActionsToolbar', () => {
         message: '',
       },
       enableFeedback: false,
+      enableDownload: true,
+      enableShare: true,
     };
 
     const component = renderComponent(props);
@@ -231,5 +253,335 @@ describe('UserActionsToolbar', () => {
     const component = renderComponent(props);
     const json = component.toJSON();
     expect(json).toMatchSnapshot();
+  });
+
+  it('does not keep a share notice on a message that is no longer the last answer', async () => {
+    shareChatSession.mockResolvedValueOnce({ ok: true, partial: true });
+
+    const props = {
+      message: { messageId: 1, message: 'First answer' },
+      chatSessionId: 'session-uuid-partial',
+      enableShare: true,
+    };
+
+    const { rerender } = renderWithRTL(props);
+    fireEvent.click(
+      screen.getByRole('button', { name: /share conversation/i }),
+    );
+    expect(
+      await screen.findByText(/could not be included in the shared link/i),
+    ).toBeInTheDocument();
+
+    rerender(
+      <Provider store={store}>
+        <MemoryRouter>
+          <UserActionsToolbar
+            {...props}
+            allMessages={[
+              { messageId: 1, type: 'assistant', message: 'First answer' },
+              { messageId: 2, type: 'assistant', message: 'Second answer' },
+            ]}
+          />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      screen.queryByText(/could not be included in the shared link/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it('tells the sharer when the link could not include the whole conversation', async () => {
+    shareChatSession.mockResolvedValueOnce({ ok: true, partial: true });
+
+    renderWithRTL({
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-partial',
+      enableShare: true,
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /share conversation/i }),
+    );
+
+    expect(
+      await screen.findByText(/could not be included in the shared link/i),
+    ).toBeInTheDocument();
+  });
+
+  it('renders Share button when chatSessionId is provided and copies link on click', async () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-1234',
+      enableMatomoTracking: true,
+      enableShare: true,
+    };
+
+    renderWithRTL(props);
+
+    const shareButton = screen.getByRole('button', {
+      name: /share conversation/i,
+    });
+    expect(shareButton).toBeInTheDocument();
+
+    fireEvent.click(shareButton);
+
+    await waitFor(() => {
+      expect(shareChatSession).toHaveBeenCalledWith('session-uuid-1234');
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        expect.stringContaining('?chat=session-uuid-1234'),
+      );
+    });
+
+    expect(trackEvent).toHaveBeenCalledWith({
+      category: 'Chatbot',
+      action: 'Conversation shared',
+    });
+  });
+
+  it('triggers shareChatSession only once when clicking share multiple times', async () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-1234',
+      enableShare: true,
+    };
+
+    renderWithRTL(props);
+
+    const shareButton = screen.getByRole('button', {
+      name: /share conversation/i,
+    });
+
+    // First click
+    fireEvent.click(shareButton);
+    await waitFor(() => {
+      expect(shareChatSession).toHaveBeenCalledTimes(1);
+    });
+
+    // Second click on the same toolbar should not call shareChatSession again
+    fireEvent.click(shareButton);
+    expect(shareChatSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not render Share button when chatSessionId is not provided', () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: null,
+      enableShare: true,
+    };
+
+    renderWithRTL(props);
+
+    expect(
+      screen.queryByRole('button', { name: /share conversation/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render Share button when enableShare is omitted', () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-1234',
+    };
+
+    renderWithRTL(props);
+
+    expect(
+      screen.queryByRole('button', { name: /share conversation/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render Share button when enableShare is false', () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-1234',
+      enableShare: false,
+    };
+
+    renderWithRTL(props);
+
+    expect(
+      screen.queryByRole('button', { name: /share conversation/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render Download button when enableDownload is omitted', () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+    };
+
+    renderWithRTL(props);
+
+    expect(
+      screen.queryByRole('button', { name: /export conversation/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render feedback buttons when enableFeedback is omitted', () => {
+    renderWithRTL({
+      message: { messageId: 1, message: 'Test message' },
+    });
+
+    expect(
+      screen.queryByRole('button', { name: /^like$/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /^dislike$/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('renders Download button when enableDownload is true', () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      enableDownload: true,
+    };
+
+    renderWithRTL(props);
+
+    expect(
+      screen.getByRole('button', { name: /export conversation/i }),
+    ).toBeInTheDocument();
+  });
+
+  it('renders Start a new conversation pill button when onNewChat is provided', () => {
+    const mockNewChat = vi.fn();
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      onNewChat: mockNewChat,
+      enableMatomoTracking: true,
+    };
+
+    renderWithRTL(props);
+
+    const newChatBtn = screen.getByRole('button', {
+      name: /start a new conversation/i,
+    });
+    expect(newChatBtn).toBeInTheDocument();
+
+    fireEvent.click(newChatBtn);
+    expect(mockNewChat).toHaveBeenCalled();
+    expect(trackEvent).toHaveBeenCalledWith({
+      category: 'Chatbot',
+      action: 'Start new conversation',
+      name: 'Message actions',
+    });
+  });
+
+  describe('conversation-level action placement', () => {
+    const conversation = [
+      { messageId: 1, nodeId: 1, type: 'user', message: 'Question one' },
+      { messageId: 2, nodeId: 2, type: 'assistant', message: 'Answer one' },
+      { messageId: 3, nodeId: 3, type: 'user', message: 'Question two' },
+      { messageId: 4, nodeId: 4, type: 'assistant', message: 'Answer two' },
+      { messageId: 5, nodeId: 5, type: 'user', message: 'Question three' },
+      { messageId: 6, nodeId: 6, type: 'assistant', message: 'Answer three' },
+    ];
+
+    const renderForMessage = (message) =>
+      renderWithRTL({
+        message,
+        allMessages: conversation,
+        chatSessionId: 'session-uuid-1234',
+        onNewChat: vi.fn(),
+        enableFeedback: true,
+        enableDownload: true,
+        enableShare: true,
+      });
+
+    const expectNoConversationActions = () => {
+      expect(
+        screen.queryByRole('button', { name: /start a new conversation/i }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /share conversation/i }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: /export conversation/i }),
+      ).not.toBeInTheDocument();
+    };
+
+    const expectConversationActions = () => {
+      expect(
+        screen.getByRole('button', { name: /start a new conversation/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /share conversation/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /export conversation/i }),
+      ).toBeInTheDocument();
+    };
+
+    it('hides every conversation-level action on the first answer', () => {
+      renderForMessage(conversation[1]);
+      expectNoConversationActions();
+    });
+
+    it('hides every conversation-level action on middle answers', () => {
+      renderForMessage(conversation[3]);
+      expectNoConversationActions();
+    });
+
+    it('keeps copy and feedback on non-last answers', () => {
+      renderForMessage(conversation[3]);
+
+      expect(
+        screen.getByRole('button', { name: /^copy$/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /^like$/i }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: /^dislike$/i }),
+      ).toBeInTheDocument();
+      expectNoConversationActions();
+    });
+
+    it('shows share, export and the new conversation button on the last answer', () => {
+      renderForMessage(conversation[5]);
+      expectConversationActions();
+    });
+
+    it('shows conversation actions when the answer is the only one', () => {
+      const singleTurn = [
+        { messageId: 1, nodeId: 1, type: 'user', message: 'Question' },
+        { messageId: 2, nodeId: 2, type: 'assistant', message: 'Answer' },
+      ];
+
+      renderWithRTL({
+        message: singleTurn[1],
+        allMessages: singleTurn,
+        chatSessionId: 'session-uuid-1234',
+        onNewChat: vi.fn(),
+        enableDownload: true,
+        enableShare: true,
+      });
+
+      expectConversationActions();
+    });
+
+    it('matches the last answer by identity when the message object is cloned', () => {
+      const allMessages = [
+        { messageId: 1, nodeId: 1, type: 'user', message: 'Question' },
+        { messageId: 2, nodeId: 2, type: 'assistant', message: 'Answer one' },
+        { messageId: 3, nodeId: 3, type: 'user', message: 'Follow up' },
+        {
+          messageId: null,
+          nodeId: 4,
+          type: 'assistant',
+          message: 'Answer two',
+        },
+      ];
+
+      renderWithRTL({
+        message: { ...allMessages[3] },
+        allMessages,
+        chatSessionId: 'session-uuid-1234',
+        onNewChat: vi.fn(),
+        enableDownload: true,
+        enableShare: true,
+      });
+
+      expectConversationActions();
+    });
   });
 });

@@ -20,27 +20,36 @@ The **Volto Chatbot** block allows the integration of an AI-powered chatbot into
 
 ## Functionalities
 
-| **Property**                 | **Description**                                                                 | **Type** | **Default**                      |
-| ---------------------------- | ------------------------------------------------------------------------------- | -------- | -------------------------------- |
-| `assistant`                  | Choose from the list of available assistants configured in the application.     | Dropdown | -                                |
-| `qgenAsistantId`             | Select an assistant for generating related questions.                           | Dropdown | -                                |
-| `enableQgen`                 | Toggle the generation of related questions.                                     | Boolean  | `false`                          |
-| `enableFeedback`             | Enable or disable thumbs up/down feedback for assistant responses.              | Boolean  | `true`                           |
-| `enableMatomoTracking`       | Enable tracking of user interactions via Matomo Analytics.                      | Boolean  | `true`                           |
-| `enableShowTotalFailMessage` | Show total failure message.                                                     | Boolean  | `false`                          |
-| `showAssistantTitle`         | Display or hide the assistant's title in the chat interface.                    | Boolean  | `true`                           |
-| `showAssistantDescription`   | Display or hide the assistant's description in the chat interface.              | Boolean  | `true`                           |
-| `qualityCheck`               | Show automated fact-checking of AI answers against source documents.            | Dropdown | `Disabled`                       |
-| `onDemandInputToggle`        | Sets the default state of the fact-check AI toggle.                             | Boolean  | `true`                           |
-| `showTools`                  | Show or hide tools in the chat interface.                                       | Array    | `["internal_search_tool_start"]` |
-| `scrollToInput`              | Automatically scroll the page to focus on the chat input when interacting.      | Boolean  | `false`                          |
-| `showAssistantPrompts`       | Show or hide predefined prompts provided by the assistant.                      | Boolean  | `true`                           |
-| `enableStarterPrompts`       | Define custom prompts to initiate a chat with the assistant.                    | Boolean  | `false`                          |
-| `starterPromptsHeading`      | Heading shown above the prompts.                                                | String   | -                                |
-| `starterPromptsPosition`     | Prompts position.                                                               | Dropdown | `Top`                            |
-| `placeholderPrompt`          | Set placeholder text for the chat input field.                                  | String   | `Ask a question`                 |
-| `chatTitle`                  | Title assigned to saved chats, visible only in Onyx or analytics.               | String   | `Online public chat`             |
-| `height`                     | Set the height of the chat window using CSS dimensions (e.g., `500px`, `70vh`). | String   | -                                |
+| **Property**                 | **Description**                                                                                                                                                                           | **Type** | **Default**                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------ |
+| `assistant`                  | Choose from the list of available assistants configured in the application.                                                                                                               | Dropdown | -                              |
+| `additionalAssistants`       | Additional assistants visitors can switch to. The default assistant is always offered first, followed by these in order. Each switch starts a new session that inherits the conversation. | Array    | `[]`                           |
+| `contextBudgetChars`         | Maximum characters of earlier conversation carried into a new session when continuing a shared conversation or switching assistant. Empty uses the deployment default.                    | Number   | -                              |
+| `qgenAsistantId`             | Select an assistant for generating related questions.                                                                                                                                     | Dropdown | -                              |
+| `enableQgen`                 | Toggle the generation of related questions.                                                                                                                                               | Boolean  | `false`                        |
+| `enableFeedback`             | Enable or disable thumbs up/down feedback for assistant responses.                                                                                                                        | Boolean  | `true`                         |
+| `enableMatomoTracking`       | Enable tracking of user interactions via Matomo Analytics.                                                                                                                                | Boolean  | `true`                         |
+| `enableShowTotalFailMessage` | Show total failure message.                                                                                                                                                               | Boolean  | `false`                        |
+| `showAssistantTitle`         | Display or hide the assistant's title in the chat interface.                                                                                                                              | Boolean  | `true`                         |
+| `showAssistantDescription`   | Display or hide the assistant's description in the chat interface.                                                                                                                        | Boolean  | `true`                         |
+| `qualityCheck`               | Show automated fact-checking of AI answers against source documents.                                                                                                                      | Dropdown | `Disabled`                     |
+| `onDemandInputToggle`        | Sets the default state of the fact-check AI toggle.                                                                                                                                       | Boolean  | `true`                         |
+| `enableDownload`             | Allow users to export and download conversations as Markdown, Word (DOCX), HTML, or PDF.                                                                                                  | Boolean  | `false`                        |
+| `enableShare`                | Allow users to share a conversation via a public link and continue it in a forked session.                                                                                                | Boolean  | `false`                        |
+| `enableSpeechInput`          | Allow visitors to dictate into the message box using on-device browser speech recognition (only shown where the browser supports it).                                                     | Boolean  | `false`                        |
+| `enableReadAloud`            | Allow visitors to listen to finished assistant answers using the browser's on-device speech synthesis voices (only shown when local voices are available). Chrome and Edge may download a small on-device language detection model. | Boolean  | `false`                        |
+| `enableToolSelection`        | Allow users to enable or disable tools and MCP connectors from the chat UI.                                                                                                               | Boolean  | `false`                        |
+| `allowedTools`               | Select which tools and MCP connectors to expose to users in the tools dropdown.                                                                                                           | Array    | `[]` (all exposed)             |
+| `defaultEnabledTools`        | Select which exposed tools are enabled by default for new conversations.                                                                                                                  | Array    | `[]` (internal search default) |
+| `scrollToInput`              | Automatically scroll the page to focus on the chat input when interacting.                                                                                                                | Boolean  | `false`                        |
+| `showAssistantPrompts`       | Show or hide predefined prompts provided by the assistant.                                                                                                                                | Boolean  | `true`                         |
+| `enableGeneratedSeedQuestions` | Randomly generate seed questions from the related questions generator for the active knowledge base.                                                                                    | Boolean  | `false`                        |
+| `enableStarterPrompts`       | Define custom prompts to initiate a chat with the assistant.                                                                                                                              | Boolean  | `false`                        |
+| `starterPromptsHeading`      | Heading shown above the prompts.                                                                                                                                                          | String   | -                              |
+| `starterPromptsPosition`     | Prompts position.                                                                                                                                                                         | Dropdown | `Top`                          |
+| `placeholderPrompt`          | Set placeholder text for the chat input field.                                                                                                                                            | String   | `Ask a question`               |
+| `chatTitle`                  | Title assigned to saved chats, visible only in Onyx or analytics.                                                                                                                         | String   | `Online public chat`           |
+| `height`                     | Set the height of the chat window using CSS dimensions (e.g., `500px`, `70vh`).                                                                                                           | String   | -                              |
 
 ---
 
@@ -233,6 +242,27 @@ This document lists the environment variables used in the Volto Chatbot project.
 
 - `ONYX_API_KEY`
   The API key for authenticating with the Onyx service. This is the recommended authentication method.
+
+- `ONYX_SEED_QUESTIONS_CACHE_MINUTES`
+  Lifetime in minutes for the server-side in-memory cache of generated seed
+  questions (`/_rq/questions`). Set to `0` to disable caching.
+  Once a stored set is older than the lifetime it is still served immediately
+  while the server refreshes it in the background; sets older than 24 hours (or
+  the lifetime, if longer) are discarded and the visitor waits for a new
+  generation. A refresh that ends without a stored result keeps the old set and
+  is not retried for that set for 5 minutes.
+  A `POST /_rq/questions` body may send `wait: false` so that a cache miss
+  answers `{"questions":[],"pending":true}` at once while the shared
+  generation starts in the background; with a stored set, with the cache off,
+  or with a query or answer, `wait` is ignored.
+  Default: `60`.
+
+- `RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS`
+  Maximum number of characters of earlier conversation carried into a new chat
+  session when a visitor continues a shared conversation or switches assistant.
+  Inlined into the client bundle at build time, so changing it needs a rebuild.
+  Can be overridden per block with the "Context carry-over limit" field.
+  Default: `150000`.
 
 - `VITEST_USE_SETUP`
   Used in Jest configuration. When set to 'ON', it enables a specific Jest setup.

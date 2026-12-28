@@ -25,19 +25,31 @@ vi.mock('@plone/volto/components/manage/Sidebar/SidebarPortal', () => ({
     selected ? <div data-testid="sidebar-portal">{children}</div> : null,
 }));
 
+let latestOnChangeField;
+
 vi.mock('@plone/volto/components/manage/Form/BlockDataForm', () => ({
   __esModule: true,
-  default: ({ title }) => <div data-testid="block-data-form">{title}</div>,
+  default: ({ title, onChangeField }) => {
+    latestOnChangeField = onChangeField;
+    return <div data-testid="block-data-form">{title}</div>;
+  },
 }));
 
-vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/schema', () => ({
-  ChatBlockSchema: vi.fn(() => ({
-    title: 'AI Chatbot',
-    properties: {},
-    fieldsets: [{ id: 'default', title: 'Default', fields: [] }],
-    required: [],
-  })),
-}));
+vi.mock(
+  '@eeacms/volto-eea-chatbot/ChatBlock/schema',
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      ChatBlockSchema: vi.fn(() => ({
+        title: 'AI Chatbot',
+        properties: {},
+        fieldsets: [{ id: 'default', title: 'Default', fields: [] }],
+        required: [],
+      })),
+    };
+  },
+);
 
 // Import after mocks
 const ChatBlockEdit = (
@@ -76,5 +88,54 @@ describe('ChatBlockEdit', () => {
   it('shows schema title in BlockDataForm', () => {
     render(<ChatBlockEdit {...defaultProps} selected={true} />);
     expect(screen.getByText('AI Chatbot')).toBeInTheDocument();
+  });
+
+  it('prunes the new default assistant from additionalAssistants when assistant changes', () => {
+    const onChangeBlock = vi.fn();
+    render(
+      <ChatBlockEdit
+        {...defaultProps}
+        selected={true}
+        onChangeBlock={onChangeBlock}
+        data={{
+          assistant: '1',
+          additionalAssistants: ['5', '2', '3'],
+          chatTitle: 'Keep me',
+        }}
+      />,
+    );
+
+    latestOnChangeField('assistant', '5');
+
+    expect(onChangeBlock).toHaveBeenCalledTimes(1);
+    expect(onChangeBlock).toHaveBeenCalledWith('block-uuid-1', {
+      assistant: '5',
+      additionalAssistants: ['2', '3'],
+      chatTitle: 'Keep me',
+    });
+  });
+
+  it('normalizes additionalAssistants against the current default when additionalAssistants changes', () => {
+    const onChangeBlock = vi.fn();
+    render(
+      <ChatBlockEdit
+        {...defaultProps}
+        selected={true}
+        onChangeBlock={onChangeBlock}
+        data={{
+          assistant: '5',
+          chatTitle: 'Keep me',
+        }}
+      />,
+    );
+
+    latestOnChangeField('additionalAssistants', ['5', '3', '2', '3', 'bad']);
+
+    expect(onChangeBlock).toHaveBeenCalledTimes(1);
+    expect(onChangeBlock).toHaveBeenCalledWith('block-uuid-1', {
+      assistant: '5',
+      additionalAssistants: ['3', '2'],
+      chatTitle: 'Keep me',
+    });
   });
 });

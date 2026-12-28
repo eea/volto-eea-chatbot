@@ -25,7 +25,6 @@ exports[`EmptyState > renders with enableStarterPrompts and starterPrompts 1`] =
     <button
       className="ui button starter-message"
       onClick={[Function]}
-      onKeyDown={[Function]}
     >
       <span
         className="starter-message-title"
@@ -57,7 +56,6 @@ exports[`EmptyState > renders with showAssistantPrompts and persona starter mess
     <button
       className="ui button starter-message"
       onClick={[Function]}
-      onKeyDown={[Function]}
     >
       <span
         className="starter-message-title"
@@ -84,7 +82,6 @@ exports[`EmptyState > renders without starterPromptsHeading 1`] = `
     <button
       className="ui button starter-message"
       onClick={[Function]}
-      onKeyDown={[Function]}
     >
       <span
         className="starter-message-title"

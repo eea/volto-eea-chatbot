@@ -189,6 +189,7 @@ export function ChatBlockSchema({ assistants, data = {} }) {
           'enableDownload',
           'enableShare',
           'enableSpeechInput',
+          'enableReadAloud',
           'enableToolSelection',
           ...(data.enableToolSelection
             ? ['allowedTools', 'defaultEnabledTools']
@@ -553,6 +554,13 @@ range is from 0 to 100`,
         default: false,
         description:
           "Allow visitors to dictate into the message box. Recognition runs on the visitor's device; the microphone is only shown where the browser can do that.",
+      },
+      enableReadAloud: {
+        title: 'Enable read aloud',
+        type: 'boolean',
+        default: false,
+        description:
+          "Allow visitors to listen to assistant answers using the browser's on-device voices.",
       },
       enableToolSelection: {
         title: 'Enable tool selection',

@@ -148,6 +148,11 @@ msgstr ""
 msgid "No microphone was found on this device."
 msgstr ""
 
+#. Default: "No voice available for this language"
+#: ChatBlock/components/ReadAloudControl
+msgid "No voice available for this language"
+msgstr "Keine Stimme für diese Sprache verfügbar"
+
 #. Default: "Please allow a few minutes for claim verification when many references are involved."
 #: ChatBlock/components/HalloumiFeedback
 msgid "Please allow a few minutes for claim verification when many references are involved."
@@ -157,6 +162,11 @@ msgstr ""
 #: ChatBlock/components/SpeechInputButton
 msgid "Preparing voice input"
 msgstr ""
+
+#. Default: "Read aloud"
+#: ChatBlock/components/ReadAloudControl
+msgid "Read aloud"
+msgstr "Vorlesen"
 
 #. Default: "Retry Fact-check AI answer"
 #: ChatBlock/components/HalloumiFeedback
@@ -210,6 +220,11 @@ msgstr ""
 #: ChatBlock/components/AutoResizeTextarea
 msgid "Stop generating"
 msgstr ""
+
+#. Default: "Stop reading"
+#: ChatBlock/components/ReadAloudControl
+msgid "Stop reading"
+msgstr "Vorlesen stoppen"
 
 #. Default: "Stop voice input"
 #: ChatBlock/components/SpeechInputButton

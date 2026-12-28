@@ -29,6 +29,11 @@ import {
 } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/speechDraft';
 import type { SpeechDraftParts } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/speechDraft';
 import { toSpeechLanguage } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/speechLanguages';
+import {
+  readAloudPlayer,
+  stopReadAloud,
+} from '@eeacms/volto-eea-chatbot/ChatBlock/utils/readAloudPlayer';
+import { prepareLanguageDetector } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/readAloudLanguage';
 import SVGIcon from '@eeacms/volto-eea-chatbot/ChatBlock/components/Icon';
 import PenIcon from '@eeacms/volto-eea-chatbot/icons/square-pen.svg';
 import StopIcon from '@eeacms/volto-eea-chatbot/icons/stop.svg';
@@ -81,6 +86,7 @@ interface ChatWindowProps {
   enableExport?: boolean;
   enableShare?: boolean;
   enableSpeechInput?: boolean;
+  enableReadAloud?: boolean;
   enableToolSelection?: boolean;
   allowedTools?: (number | string)[];
   defaultEnabledTools?: (number | string)[];
@@ -197,6 +203,8 @@ function ChatWindow({
   const isDownloadEnabled = Boolean(data.enableDownload ?? data.enableExport);
 
   const isShareEnabled = Boolean(data.enableShare);
+
+  const isReadAloudEnabled = Boolean(data.enableReadAloud);
 
   const stopButtonSetting:
     | 'disabled'
@@ -351,12 +359,19 @@ function ChatWindow({
     speechDraftRef.current = { base: '', committed: '' };
   }, []);
 
+  const stopAllSpeech = useCallback(() => {
+    abortSpeechInput();
+    resetSpeechDraft();
+    stopReadAloud();
+  }, [abortSpeechInput, resetSpeechDraft]);
+
   const handleSpeechPress = useCallback(() => {
     if (isSpeechListening) {
       stopSpeechInput();
       return;
     }
 
+    stopReadAloud();
     startSpeechInput();
   }, [isSpeechListening, startSpeechInput, stopSpeechInput]);
 
@@ -380,10 +395,47 @@ function ChatWindow({
 
   useEffect(() => {
     if (isStreaming) {
-      abortSpeechInput();
-      resetSpeechDraft();
+      stopAllSpeech();
     }
-  }, [abortSpeechInput, isStreaming, resetSpeechDraft]);
+  }, [isStreaming, stopAllSpeech]);
+
+  const previousPersonaIdRef = useRef(persona?.id);
+  useEffect(() => {
+    if (previousPersonaIdRef.current !== persona?.id) {
+      previousPersonaIdRef.current = persona?.id;
+      stopReadAloud();
+    }
+  }, [persona?.id]);
+
+  useEffect(() => {
+    return history.listen(() => {
+      stopReadAloud();
+    });
+  }, [history]);
+
+  const speechActiveRef = useRef(false);
+  speechActiveRef.current = isSpeechSessionOpen || isSpeechPreparing;
+
+  useEffect(() => {
+    if (!isSpeechInputEnabled || isEditMode) {
+      return undefined;
+    }
+    return readAloudPlayer.subscribe(() => {
+      if (
+        readAloudPlayer.getSnapshot().status === 'playing' &&
+        speechActiveRef.current
+      ) {
+        abortSpeechInput();
+        resetSpeechDraft();
+      }
+    });
+  }, [abortSpeechInput, isEditMode, isSpeechInputEnabled, resetSpeechDraft]);
+
+  useEffect(() => {
+    return () => {
+      stopReadAloud();
+    };
+  }, []);
 
   const speechButtonState = getSpeechButtonState({
     availability: speechAvailability,
@@ -491,8 +543,7 @@ function ChatWindow({
 
   const handleClearChat = useCallback(() => {
     hasTrackedContinuationRef.current = false;
-    abortSpeechInput();
-    resetSpeechDraft();
+    stopAllSpeech();
     dismissSpeechError();
     setHasShownSpeechDisclosure(false);
     setIsSpeechDisclosureDismissed(false);
@@ -518,13 +569,12 @@ function ChatWindow({
       );
     }
   }, [
-    abortSpeechInput,
     clearChat,
     dismissSpeechError,
     enableMatomoTracking,
     history,
     persona?.name,
-    resetSpeechDraft,
+    stopAllSpeech,
   ]);
 
   const handleFormSubmit = useCallback(
@@ -533,8 +583,11 @@ function ChatWindow({
         return false;
       }
 
-      abortSpeechInput();
-      resetSpeechDraft();
+      stopAllSpeech();
+
+      if (isReadAloudEnabled && !isEditMode) {
+        prepareLanguageDetector();
+      }
 
       const isContinuation = isSharedView && !hasTrackedContinuationRef.current;
       if (isContinuation) {
@@ -569,8 +622,9 @@ function ChatWindow({
       persona,
       initialChatSessionId,
       canSubmitForSelection,
-      abortSpeechInput,
-      resetSpeechDraft,
+      isEditMode,
+      isReadAloudEnabled,
+      stopAllSpeech,
     ],
   );
 
@@ -597,6 +651,9 @@ function ChatWindow({
       !isStreaming
     ) {
       urlStatePendingRef.current = false;
+      if (isReadAloudEnabled && !isEditMode) {
+        prepareLanguageDetector();
+      }
       onSubmit({ message: initialQuery });
       setShowLandingPage(false);
       history.replace(urlWithoutParams(window.location, ['query']));
@@ -698,6 +755,7 @@ function ChatWindow({
                     onNewChat={handleClearChat}
                     enableDownload={isDownloadEnabled}
                     enableShare={isShareEnabled}
+                    enableReadAloud={isReadAloudEnabled}
                     allMessages={messages}
                     isDeepResearchEnabled={isDeepResearchEnabled}
                     libs={libs}
@@ -891,8 +949,7 @@ function ChatWindow({
                         activeId={activeAssistantId ?? null}
                         disabled={isStreaming}
                         onSelect={(id: string) => {
-                          abortSpeechInput();
-                          resetSpeechDraft();
+                          stopAllSpeech();
                           onSelectAssistant?.(id);
                           textareaRef.current?.focus();
                         }}

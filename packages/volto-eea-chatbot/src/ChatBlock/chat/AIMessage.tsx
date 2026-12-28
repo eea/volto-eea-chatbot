@@ -310,6 +310,7 @@ export function AIMessage({
   onNewChat,
   enableDownload,
   enableShare,
+  enableReadAloud,
   allMessages,
 }: ChatMessageProps) {
   const [allToolsDisplayed, setAllToolsDisplayed] = useState(false);
@@ -721,6 +722,7 @@ export function AIMessage({
           onNewChat={onNewChat}
           enableDownload={enableDownload}
           enableShare={enableShare}
+          enableReadAloud={enableReadAloud}
           enableFeedback={enableFeedback}
           feedbackReasons={feedbackReasons}
           enableMatomoTracking={enableMatomoTracking}

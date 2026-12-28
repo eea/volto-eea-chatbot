@@ -11,6 +11,7 @@ import {
 import SVGIcon from './Icon';
 import ChatMessageFeedback from './ChatMessageFeedback';
 import { ChatExportDropdown } from './ChatExportDropdown';
+import ReadAloudControl from './ReadAloudControl';
 
 import CopyIcon from '@eeacms/volto-eea-chatbot/icons/copy.svg';
 import CheckIcon from '@eeacms/volto-eea-chatbot/icons/check.svg';
@@ -53,6 +54,7 @@ const UserActionsToolbar = ({
   persona,
   enableDownload = false,
   enableShare = false,
+  enableReadAloud = false,
   isLoading = false,
 }) => {
   const [copied, handleCopy] = useCopyToClipboard(message?.message || '');
@@ -166,6 +168,15 @@ const UserActionsToolbar = ({
         >
           {copied ? <SVGIcon name={CheckIcon} /> : <SVGIcon name={CopyIcon} />}
         </Button>
+
+        {enableReadAloud && (
+          <ReadAloudControl
+            text={message?.message || ''}
+            enableMatomoTracking={enableMatomoTracking}
+            matomoCategory={matomoCategory}
+            persona={persona}
+          />
+        )}
 
         {enableShare && chatSessionId && isLastAnswer && (
           <Button

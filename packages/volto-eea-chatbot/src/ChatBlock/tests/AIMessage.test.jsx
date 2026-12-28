@@ -274,6 +274,62 @@ describe('AIMessage', () => {
     expect(stopBtns.length).toBe(0);
   });
 
+  it('forwards enableReadAloud to UserActionsToolbar when finished and hides toolbar while streaming', () => {
+    const findToolbarNodes = (component) =>
+      component.root.findAll(
+        (node) =>
+          typeof node.type === 'function' &&
+          node.type !== AIMessage &&
+          node.props &&
+          Object.prototype.hasOwnProperty.call(node.props, 'allMessages') &&
+          Object.prototype.hasOwnProperty.call(node.props, 'enableShare'),
+      );
+
+    const finishedEnabled = renderComponent({
+      message: {
+        messageId: 10,
+        message: 'Finished answer.',
+        type: 'assistant',
+      },
+      isLoading: false,
+      isLastMessage: true,
+      enableReadAloud: true,
+    });
+    const enabledToolbars = findToolbarNodes(finishedEnabled);
+    expect(enabledToolbars.length).toBeGreaterThan(0);
+    expect(
+      enabledToolbars.every((node) => node.props.enableReadAloud === true),
+    ).toBe(true);
+
+    const finishedDisabled = renderComponent({
+      message: {
+        messageId: 12,
+        message: 'Finished answer disabled.',
+        type: 'assistant',
+      },
+      isLoading: false,
+      isLastMessage: true,
+      enableReadAloud: false,
+    });
+    const disabledToolbars = findToolbarNodes(finishedDisabled);
+    expect(disabledToolbars.length).toBeGreaterThan(0);
+    expect(
+      disabledToolbars.every((node) => node.props.enableReadAloud === false),
+    ).toBe(true);
+
+    const streaming = renderComponent({
+      message: {
+        messageId: 11,
+        message: 'Still streaming...',
+        type: 'assistant',
+      },
+      isLoading: true,
+      isLastMessage: true,
+      enableReadAloud: true,
+    });
+    expect(findToolbarNodes(streaming)).toHaveLength(0);
+  });
+
   describe('getContextSources', () => {
     const mockMessage = {
       toolCalls: [

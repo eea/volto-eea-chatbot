@@ -181,6 +181,7 @@ export interface ChatMessageProps {
   onNewChat?: () => void;
   enableDownload?: boolean;
   enableShare?: boolean;
+  enableReadAloud?: boolean;
   allMessages?: Message[];
 }
 

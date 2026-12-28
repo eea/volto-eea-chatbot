@@ -248,6 +248,18 @@ describe('ChatBlockSchema', () => {
     expect(schema.properties.enableSpeechInput.description).toBeTruthy();
   });
 
+  it('includes enableReadAloud in default fields with title "Enable read aloud" and default false', () => {
+    const schema = ChatBlockSchema({
+      assistants: mockAssistants,
+      data: {},
+    });
+    expect(schema.fieldsets[0].fields).toContain('enableReadAloud');
+    expect(schema.properties.enableReadAloud.title).toBe('Enable read aloud');
+    expect(schema.properties.enableReadAloud.default).toBe(false);
+    expect(schema.properties.enableReadAloud.type).toBe('boolean');
+    expect(schema.properties.enableReadAloud.description).toBeTruthy();
+  });
+
   it('includes enableToolSelection in default fields with default false', () => {
     const schema = ChatBlockSchema({
       assistants: mockAssistants,

@@ -38,7 +38,11 @@ vi.mock('@eeacms/volto-matomo/utils', () => ({
   trackEvent: vi.fn(),
 }));
 
-const mockHistory = { push: vi.fn(), replace: vi.fn() };
+const mockHistory = {
+  push: vi.fn(),
+  replace: vi.fn(),
+  listen: vi.fn(() => vi.fn()),
+};
 vi.mock('react-router-dom', () => ({
   useHistory: () => mockHistory,
 }));

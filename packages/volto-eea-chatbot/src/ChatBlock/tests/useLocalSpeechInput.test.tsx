@@ -157,8 +157,9 @@ describe('ChatBlock/hooks/useLocalSpeechInput', () => {
 
       const { result } = makeHook();
 
-      await waitFor(() => expect(result.current.availability).toBeNull());
-      expect(result.current.isSupported).toBe(false);
+      // availability starts as null, so only isSupported shows the rejection
+      await waitFor(() => expect(result.current.isSupported).toBe(false));
+      expect(result.current.availability).toBeNull();
     });
   });
 

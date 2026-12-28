@@ -70,11 +70,120 @@ export function getLocalVoices(
   );
 }
 
+const QUALITY_TIER = {
+  low: 0,
+  ordinary: 1,
+  enhanced: 2,
+  premium: 3,
+  frenchPremium: 4,
+} as const;
+
+// Apple-specific low-quality voice names (macOS Eloquence and novelty voices).
+const APPLE_LOW_QUALITY_VOICES = {
+  eloquence: [
+    'eddy',
+    'flo',
+    'grandma',
+    'grandpa',
+    'reed',
+    'rocko',
+    'sandy',
+    'shelley',
+  ],
+  novelty: [
+    'albert',
+    'bad news',
+    'bahh',
+    'bells',
+    'boing',
+    'bubbles',
+    'cellos',
+    'fred',
+    'good news',
+    'jester',
+    'junior',
+    'kathy',
+    'organ',
+    'ralph',
+    'superstar',
+    'trinoids',
+    'whisper',
+    'wobble',
+    'zarvox',
+  ],
+} as const;
+
+const ESPEAK_PATTERN = /espeak/u;
+const FRENCH_PREMIUM_PATTERN = /(?:^|[^\p{L}])de qualité(?:[^\p{L}]|$)/u;
+const PREMIUM_PATTERN =
+  /(?:^|[^\p{L}])(?:premium|haute qualité|superior)(?:[^\p{L}]|$)/u;
+const ENHANCED_PATTERN =
+  /(?:^|[^\p{L}])(?:enhanced|natural|neural|erweitert|ottimizzata|mejorada|îmbunătățită|qualité améliorée)(?:[^\p{L}]|$)/u;
+
+const normaliseVoiceText = (value?: string | null): string =>
+  value ? value.normalize('NFC').trim().toLowerCase() : '';
+
+const isLowQualityVoice = (uri: string, name: string): boolean => {
+  if (ESPEAK_PATTERN.test(uri) || ESPEAK_PATTERN.test(name)) {
+    return true;
+  }
+
+  if (uri.includes('com.apple.eloquence.')) {
+    return true;
+  }
+
+  if (
+    APPLE_LOW_QUALITY_VOICES.eloquence.some((eloquenceName) =>
+      name.startsWith(`${eloquenceName} (`),
+    )
+  ) {
+    return true;
+  }
+
+  return APPLE_LOW_QUALITY_VOICES.novelty.some(
+    (noveltyName) =>
+      name === noveltyName || name.startsWith(`${noveltyName} (`),
+  );
+};
+
+const getVoiceQualityTier = (voice: SpeechSynthesisVoice): number => {
+  const uri = normaliseVoiceText(voice.voiceURI);
+  const name = normaliseVoiceText(voice.name);
+
+  if (isLowQualityVoice(uri, name)) {
+    return QUALITY_TIER.low;
+  }
+  if (uri.includes('com.apple.voice.premium.')) {
+    return QUALITY_TIER.premium;
+  }
+  if (uri.includes('com.apple.voice.enhanced.')) {
+    return QUALITY_TIER.enhanced;
+  }
+  if (FRENCH_PREMIUM_PATTERN.test(uri) || FRENCH_PREMIUM_PATTERN.test(name)) {
+    return QUALITY_TIER.frenchPremium;
+  }
+  if (PREMIUM_PATTERN.test(uri) || PREMIUM_PATTERN.test(name)) {
+    return QUALITY_TIER.premium;
+  }
+  if (ENHANCED_PATTERN.test(uri) || ENHANCED_PATTERN.test(name)) {
+    return QUALITY_TIER.enhanced;
+  }
+  return QUALITY_TIER.ordinary;
+};
+
+const isExactRegionMatch = (voiceTag: string, target: string): boolean => {
+  if (voiceTag === target) return true;
+  if (target.includes('-') && voiceTag.startsWith(`${target}-`)) return true;
+  return false;
+};
+
 /**
- * Pick a local voice matching `targetLang`:
- * 1. exact normalised tag match
- * 2. same base language match
- * 3. null (never a remote voice, never another language)
+ * Pick the best local voice matching `targetLang` among voices with the same
+ * base language:
+ * 1. Quality tier (premium > enhanced / natural / neural > ordinary > low quality)
+ * 2. Exact region before another region
+ * 3. `voice.default`, then list order
+ * Returns null if no local voice speaks the language (never a remote voice).
  */
 export function pickLocalVoice(
   voices: readonly SpeechSynthesisVoice[] | null | undefined,
@@ -83,20 +192,38 @@ export function pickLocalVoice(
   const target = toComparableTag(targetLang);
   if (!target) return null;
 
-  const localVoices = getLocalVoices(voices);
-  if (localVoices.length === 0) return null;
-
-  const exact = localVoices.find(
-    (voice) => toComparableTag(voice.lang) === target,
-  );
-  if (exact) return exact;
-
   const targetBase = baseLanguage(target);
   if (!targetBase) return null;
 
-  return (
-    localVoices.find(
-      (voice) => baseLanguage(toComparableTag(voice.lang)) === targetBase,
-    ) || null
-  );
+  const localVoices = getLocalVoices(voices);
+  if (localVoices.length === 0) return null;
+
+  let best: SpeechSynthesisVoice | null = null;
+  let bestTier = -1;
+  let bestExact = false;
+  let bestDefault = false;
+
+  for (const voice of localVoices) {
+    const voiceTag = toComparableTag(voice.lang);
+    if (baseLanguage(voiceTag) !== targetBase) continue;
+
+    const tier = getVoiceQualityTier(voice);
+    const exact = isExactRegionMatch(voiceTag, target);
+    const isDefault = Boolean(voice.default);
+
+    const isBetter =
+      !best ||
+      tier > bestTier ||
+      (tier === bestTier && exact && !bestExact) ||
+      (tier === bestTier && exact === bestExact && isDefault && !bestDefault);
+
+    if (isBetter) {
+      best = voice;
+      bestTier = tier;
+      bestExact = exact;
+      bestDefault = isDefault;
+    }
+  }
+
+  return best;
 }

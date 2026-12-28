@@ -8,6 +8,7 @@ import {
   renderHtmlWhitePaper,
   escapeHtml,
 } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/exportHtmlTemplate';
+import { decodeHtmlEntities } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/htmlEntities';
 
 export interface ExportSource {
   citationIndex?: number | string;
@@ -325,19 +326,6 @@ export function exportConversationAsPdf(): void {
   if (typeof window !== 'undefined') {
     window.print();
   }
-}
-
-/**
- * Decodes HTML entities (e.g. &quot;, &amp;) produced by markdown tokenizers.
- */
-function decodeHtmlEntities(str: string): string {
-  if (!str) return '';
-  return str
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;|&#39;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
 }
 
 /**

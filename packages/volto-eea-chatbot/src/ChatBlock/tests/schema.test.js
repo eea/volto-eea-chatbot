@@ -175,6 +175,8 @@ describe('ChatBlockSchema', () => {
     expect(schema.properties.placeholderPrompt.default).toBe('Ask a question');
     expect(schema.properties.chatTitle.default).toBe('Online public chat');
     expect(schema.properties.enableFeedback.default).toBe(true);
+    expect(schema.properties.enableMatomoTracking.default).toBe(true);
+    expect(schema.properties.enableGeneratedSeedQuestions.default).toBe(false);
     expect(schema.properties.stopButton.default).toBe('floating');
     expect(schema.properties.qualityCheck.default).toBe('disabled');
   });
@@ -214,45 +216,48 @@ describe('ChatBlockSchema', () => {
     ]);
   });
 
-  it('includes enableDownload in default fields with default true', () => {
+  it('includes enableDownload in default fields with default false', () => {
     const schema = ChatBlockSchema({
       assistants: mockAssistants,
       data: {},
     });
     expect(schema.fieldsets[0].fields).toContain('enableDownload');
-    expect(schema.properties.enableDownload.default).toBe(true);
+    expect(schema.properties.enableDownload.default).toBe(false);
     expect(schema.properties.enableDownload.type).toBe('boolean');
   });
 
-  it('includes enableShare in default fields with default true', () => {
+  it('includes enableShare in default fields with default false', () => {
     const schema = ChatBlockSchema({
       assistants: mockAssistants,
       data: {},
     });
     expect(schema.fieldsets[0].fields).toContain('enableShare');
-    expect(schema.properties.enableShare.default).toBe(true);
+    expect(schema.properties.enableShare.default).toBe(false);
     expect(schema.properties.enableShare.type).toBe('boolean');
   });
 
-  it('includes enableSpeechInput in default fields with default true', () => {
+  it('includes enableSpeechInput in default fields with default false', () => {
     const schema = ChatBlockSchema({
       assistants: mockAssistants,
       data: {},
     });
     expect(schema.fieldsets[0].fields).toContain('enableSpeechInput');
-    expect(schema.properties.enableSpeechInput.default).toBe(true);
+    expect(schema.properties.enableSpeechInput.default).toBe(false);
     expect(schema.properties.enableSpeechInput.type).toBe('boolean');
     expect(schema.properties.enableSpeechInput.title).toBeTruthy();
     expect(schema.properties.enableSpeechInput.description).toBeTruthy();
   });
 
-  it('includes enableToolSelection in default fields', () => {
+  it('includes enableToolSelection in default fields with default false', () => {
     const schema = ChatBlockSchema({
       assistants: mockAssistants,
-      data: { enableToolSelection: true },
+      data: {},
     });
     expect(schema.fieldsets[0].fields).toContain('enableToolSelection');
-    expect(schema.properties.enableToolSelection.default).toBe(true);
+    expect(schema.properties.enableToolSelection.default).toBe(false);
+    expect(schema.properties.enableToolSelection.type).toBe('boolean');
+    expect(schema.fieldsets[0].fields).not.toContain('allowedTools');
+    expect(schema.fieldsets[0].fields).not.toContain('defaultEnabledTools');
   });
 
   it('does not include obsolete showTools in schema', () => {

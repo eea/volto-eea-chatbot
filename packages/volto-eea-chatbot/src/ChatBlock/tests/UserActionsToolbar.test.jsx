@@ -77,6 +77,8 @@ describe('UserActionsToolbar', () => {
         message: 'Test message content',
       },
       enableFeedback: false,
+      enableDownload: true,
+      enableShare: true,
     };
 
     const component = renderComponent(props);
@@ -92,6 +94,8 @@ describe('UserActionsToolbar', () => {
       },
       enableFeedback: true,
       feedbackReasons: ['Incorrect', 'Unhelpful'],
+      enableDownload: true,
+      enableShare: true,
     };
 
     const component = renderComponent(props);
@@ -107,6 +111,8 @@ describe('UserActionsToolbar', () => {
       },
       className: 'custom-toolbar',
       enableFeedback: false,
+      enableDownload: true,
+      enableShare: true,
     };
 
     const component = renderComponent(props);
@@ -229,6 +235,8 @@ describe('UserActionsToolbar', () => {
         message: '',
       },
       enableFeedback: false,
+      enableDownload: true,
+      enableShare: true,
     };
 
     const component = renderComponent(props);
@@ -253,6 +261,7 @@ describe('UserActionsToolbar', () => {
     const props = {
       message: { messageId: 1, message: 'First answer' },
       chatSessionId: 'session-uuid-partial',
+      enableShare: true,
     };
 
     const { rerender } = renderWithRTL(props);
@@ -288,6 +297,7 @@ describe('UserActionsToolbar', () => {
     renderWithRTL({
       message: { messageId: 1, message: 'Test message' },
       chatSessionId: 'session-uuid-partial',
+      enableShare: true,
     });
 
     fireEvent.click(
@@ -304,6 +314,7 @@ describe('UserActionsToolbar', () => {
       message: { messageId: 1, message: 'Test message' },
       chatSessionId: 'session-uuid-1234',
       enableMatomoTracking: true,
+      enableShare: true,
     };
 
     renderWithRTL(props);
@@ -332,6 +343,7 @@ describe('UserActionsToolbar', () => {
     const props = {
       message: { messageId: 1, message: 'Test message' },
       chatSessionId: 'session-uuid-1234',
+      enableShare: true,
     };
 
     renderWithRTL(props);
@@ -355,6 +367,20 @@ describe('UserActionsToolbar', () => {
     const props = {
       message: { messageId: 1, message: 'Test message' },
       chatSessionId: null,
+      enableShare: true,
+    };
+
+    renderWithRTL(props);
+
+    expect(
+      screen.queryByRole('button', { name: /share conversation/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render Share button when enableShare is omitted', () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-1234',
     };
 
     renderWithRTL(props);
@@ -375,6 +401,31 @@ describe('UserActionsToolbar', () => {
 
     expect(
       screen.queryByRole('button', { name: /share conversation/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render Download button when enableDownload is omitted', () => {
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+    };
+
+    renderWithRTL(props);
+
+    expect(
+      screen.queryByRole('button', { name: /export conversation/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not render feedback buttons when enableFeedback is omitted', () => {
+    renderWithRTL({
+      message: { messageId: 1, message: 'Test message' },
+    });
+
+    expect(
+      screen.queryByRole('button', { name: /^like$/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /^dislike$/i }),
     ).not.toBeInTheDocument();
   });
 
@@ -431,6 +482,7 @@ describe('UserActionsToolbar', () => {
         allMessages: conversation,
         chatSessionId: 'session-uuid-1234',
         onNewChat: vi.fn(),
+        enableFeedback: true,
         enableDownload: true,
         enableShare: true,
       });

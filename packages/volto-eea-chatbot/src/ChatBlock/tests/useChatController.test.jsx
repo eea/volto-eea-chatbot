@@ -536,6 +536,7 @@ describe('useChatController', () => {
       useChatController({
         personaId: 1,
         persona: mockPersona,
+        enableToolSelection: true,
       }),
     );
 
@@ -613,6 +614,7 @@ describe('useChatController', () => {
       useChatController({
         personaId: 1,
         persona: mockPersona,
+        enableToolSelection: true,
         allowedToolIds: ['6', '10'],
         defaultEnabledToolIds: ['10'],
       }),
@@ -622,6 +624,164 @@ describe('useChatController', () => {
     expect(result.current.availableTools.map((t) => t.id)).toEqual([6, 10]);
     // Only tool 10 should be enabled by default
     expect(result.current.selectedToolIds).toEqual([10]);
+  });
+
+  describe('enableToolSelection gating for streaming requests', () => {
+    const personaWithDefaultEnabled = {
+      id: 1,
+      name: 'Test Persona',
+      tools: [
+        {
+          id: 1,
+          name: 'internal_search',
+          display_name: 'Search',
+          chat_selectable: true,
+          default_enabled: true,
+        },
+        {
+          id: 6,
+          name: 'python',
+          display_name: 'Python',
+          chat_selectable: true,
+        },
+        {
+          id: 10,
+          name: 'data_mcp',
+          display_name: 'Data MCP',
+          mcp_server_id: 1,
+          chat_selectable: true,
+          default_enabled: true,
+        },
+      ],
+    };
+
+    const assertNoToolParamsSent = () => {
+      expect(mockSendMessage).toHaveBeenCalledTimes(1);
+      const sentParams = mockSendMessage.mock.calls[0][0];
+      expect(sentParams).not.toHaveProperty('enabledToolIds');
+      expect(sentParams).not.toHaveProperty('forcedToolIds');
+      return sentParams;
+    };
+
+    it.each([
+      ['omitted', {}],
+      ['false', { enableToolSelection: false }],
+    ])(
+      'omits enabledToolIds and forcedToolIds when enableToolSelection is %s with persona default_enabled tools',
+      async (_label, flagProp) => {
+        createChatSession.mockResolvedValue('session-123');
+        mockSendMessage.mockClear();
+
+        const { result } = renderHook(() =>
+          useChatController({
+            personaId: 1,
+            persona: personaWithDefaultEnabled,
+            ...flagProp,
+          }),
+        );
+
+        act(() => {
+          result.current.setForcedToolId(10);
+        });
+
+        await act(async () => {
+          await result.current.onSubmit({ message: 'Query with defaults' });
+        });
+
+        assertNoToolParamsSent();
+      },
+    );
+
+    it('omits enabledToolIds and forcedToolIds when enableToolSelection is off even with saved allowedToolIds and defaultEnabledToolIds', async () => {
+      createChatSession.mockResolvedValue('session-123');
+      mockSendMessage.mockClear();
+
+      const { result } = renderHook(() =>
+        useChatController({
+          personaId: 1,
+          persona: personaWithDefaultEnabled,
+          enableToolSelection: false,
+          allowedToolIds: ['6', '10'],
+          defaultEnabledToolIds: ['10'],
+        }),
+      );
+
+      await act(async () => {
+        await result.current.onSubmit({ message: 'Query with saved tools' });
+      });
+
+      assertNoToolParamsSent();
+    });
+
+    it('omits enabledToolIds and forcedToolIds when enableToolSelection is off and persona has no tools, so v3 payload falls back to allowed_tool_ids [1]', async () => {
+      createChatSession.mockResolvedValue('session-123');
+      mockSendMessage.mockClear();
+
+      const { result } = renderHook(() =>
+        useChatController({
+          personaId: 1,
+          persona: { id: 1, name: 'No Tools Persona', tools: [] },
+          onyxVersion: '3',
+        }),
+      );
+
+      await act(async () => {
+        await result.current.onSubmit({ message: 'Query without tools' });
+      });
+
+      const sentParams = assertNoToolParamsSent();
+
+      const actualService = await vi.importActual(
+        '@eeacms/volto-eea-chatbot/ChatBlock/services/streamingService',
+      );
+      const originalFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        body: {
+          getReader: () => ({
+            read: vi.fn().mockResolvedValue({ done: true, value: undefined }),
+          }),
+        },
+      });
+      try {
+        // Advance the generator to trigger the fetch call and inspect the v3 payload
+        await actualService.sendMessage(sentParams).next();
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+        expect(body.allowed_tool_ids).toEqual([1]);
+        expect(body.forced_tool_id).toBeNull();
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('passes enabledToolIds and forcedToolIds unchanged when enableToolSelection is true', async () => {
+      createChatSession.mockResolvedValue('session-123');
+      mockSendMessage.mockClear();
+
+      const { result } = renderHook(() =>
+        useChatController({
+          personaId: 1,
+          persona: personaWithDefaultEnabled,
+          enableToolSelection: true,
+        }),
+      );
+
+      act(() => {
+        result.current.setForcedToolId(10);
+      });
+
+      await act(async () => {
+        await result.current.onSubmit({ message: 'Query with tools on' });
+      });
+
+      expect(mockSendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabledToolIds: [1, 10],
+          forcedToolIds: [10],
+        }),
+      );
+    });
   });
 
   it('forks shared conversation into new linked session with additionalContext on submit', async () => {
@@ -854,7 +1014,8 @@ describe('useChatController', () => {
     };
 
     const { result, rerender } = renderHook(
-      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      ({ personaId, persona }) =>
+        useChatController({ personaId, persona, enableToolSelection: true }),
       { initialProps: { personaId: 1, persona: personaOne } },
     );
 
@@ -896,7 +1057,8 @@ describe('useChatController', () => {
     };
 
     const { result, rerender } = renderHook(
-      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      ({ personaId, persona }) =>
+        useChatController({ personaId, persona, enableToolSelection: true }),
       { initialProps: { personaId: 1, persona: personaOne } },
     );
 
@@ -935,7 +1097,8 @@ describe('useChatController', () => {
     };
 
     const { result, rerender } = renderHook(
-      ({ personaId, persona }) => useChatController({ personaId, persona }),
+      ({ personaId, persona }) =>
+        useChatController({ personaId, persona, enableToolSelection: true }),
       { initialProps: { personaId: 1, persona: personaOne } },
     );
 

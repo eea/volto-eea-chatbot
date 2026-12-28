@@ -25,6 +25,7 @@ interface UseChatControllerProps {
   qgenAsistantId?: number;
   deepResearch?: string;
   onyxVersion?: '2' | '3';
+  enableToolSelection?: boolean;
   defaultEnabledToolIds?: (number | string)[];
   allowedToolIds?: (number | string)[];
   contextBudgetChars?: number | string;
@@ -75,6 +76,7 @@ export function useChatController({
   qgenAsistantId,
   deepResearch,
   onyxVersion = '3',
+  enableToolSelection = false,
   defaultEnabledToolIds,
   allowedToolIds,
   contextBudgetChars,
@@ -482,9 +484,13 @@ export function useChatController({
             filters: null,
             selectedDocumentIds: [],
             onyxVersion,
-            enabledToolIds: effectiveToolIds,
-            forcedToolIds:
-              effectiveForcedId != null ? [effectiveForcedId] : undefined,
+            ...(enableToolSelection
+              ? {
+                  enabledToolIds: effectiveToolIds,
+                  forcedToolIds:
+                    effectiveForcedId != null ? [effectiveForcedId] : undefined,
+                }
+              : {}),
             additionalContext,
           },
           assistantNodeId,
@@ -524,6 +530,7 @@ export function useChatController({
       messages,
       selectedToolIds,
       forcedToolId,
+      enableToolSelection,
       onyxVersion,
       contextBudgetChars,
     ],

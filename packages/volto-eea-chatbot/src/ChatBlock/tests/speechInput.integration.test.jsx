@@ -162,6 +162,7 @@ const renderChat = (props = {}) =>
       persona={mockPersona}
       assistantOptions={[{ id: '1', name: 'Assistant one' }]}
       activeAssistantId="1"
+      enableSpeechInput
       {...props}
     />,
   );
@@ -213,6 +214,25 @@ describe('ChatWindow voice input', () => {
 
     renderChat();
 
+    expect(screen.queryByRole('button', { name: 'Start voice input' })).toBe(
+      null,
+    );
+  });
+
+  it('keeps the microphone out and does not query speech support when enableSpeechInput is omitted', async () => {
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        assistantOptions={[{ id: '1', name: 'Assistant one' }]}
+        activeAssistantId="1"
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(FakeRecognition.available).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Start voice input' })).toBe(
       null,
     );

@@ -184,7 +184,7 @@ function ChatWindow({
     batchSize,
     chunkEvidenceWindow,
     onyxVersion = '3',
-    enableToolSelection = true,
+    enableToolSelection = false,
     allowedTools,
     defaultEnabledTools,
     contextBudgetChars,
@@ -194,15 +194,9 @@ function ChatWindow({
     extraRehypePlugins,
   } = data;
 
-  const isDownloadEnabled =
-    typeof data.enableDownload !== 'undefined'
-      ? Boolean(data.enableDownload)
-      : typeof data.enableExport !== 'undefined'
-        ? Boolean(data.enableExport)
-        : true;
+  const isDownloadEnabled = Boolean(data.enableDownload ?? data.enableExport);
 
-  const isShareEnabled =
-    typeof data.enableShare !== 'undefined' ? Boolean(data.enableShare) : true;
+  const isShareEnabled = Boolean(data.enableShare);
 
   const stopButtonSetting:
     | 'disabled'
@@ -254,6 +248,7 @@ function ChatWindow({
     enableQgen,
     deepResearch,
     onyxVersion,
+    enableToolSelection: Boolean(enableToolSelection),
     allowedToolIds: allowedTools,
     defaultEnabledToolIds: defaultEnabledTools,
     contextBudgetChars,
@@ -286,10 +281,7 @@ function ChatWindow({
     initialChatSessionId && hasInitialQuery ? initialQuery || '' : '',
   );
 
-  const isSpeechInputEnabled =
-    typeof data.enableSpeechInput !== 'undefined'
-      ? Boolean(data.enableSpeechInput)
-      : true;
+  const isSpeechInputEnabled = Boolean(data.enableSpeechInput);
 
   // Dictation contributes to the draft instead of owning it: the base is what
   // was already typed, and the recogniser composes on top of that.
@@ -907,9 +899,13 @@ function ChatWindow({
                   </>
                 }
                 onSubmit={handleFormSubmit}
-                availableTools={availableTools}
-                selectedToolIds={selectedToolIds}
-                onEnableTool={enableTool}
+                {...(enableToolSelection
+                  ? {
+                      availableTools,
+                      selectedToolIds,
+                      onEnableTool: enableTool,
+                    }
+                  : {})}
                 toolbarLeft={
                   <>
                     {enableToolSelection && availableTools?.length > 0 && (

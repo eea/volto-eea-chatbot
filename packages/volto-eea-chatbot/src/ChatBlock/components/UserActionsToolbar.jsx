@@ -46,13 +46,13 @@ const UserActionsToolbar = ({
   allMessages,
   chatSessionId,
   onNewChat,
-  enableFeedback = true,
+  enableFeedback,
   feedbackReasons,
   enableMatomoTracking,
   matomoCategory,
   persona,
-  enableDownload = true,
-  enableShare = true,
+  enableDownload = false,
+  enableShare = false,
   isLoading = false,
 }) => {
   const [copied, handleCopy] = useCopyToClipboard(message?.message || '');

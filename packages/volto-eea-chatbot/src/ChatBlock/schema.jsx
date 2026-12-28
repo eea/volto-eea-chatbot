@@ -536,28 +536,28 @@ range is from 0 to 100`,
       enableDownload: {
         title: 'Enable download',
         type: 'boolean',
-        default: true,
+        default: false,
         description:
           'Allow users to export and download conversations as Markdown, Word (DOCX), HTML, or PDF.',
       },
       enableShare: {
         title: 'Enable share conversation',
         type: 'boolean',
-        default: true,
+        default: false,
         description:
           'Allow users to share conversations via a public shareable link.',
       },
       enableSpeechInput: {
         title: 'Enable voice input',
         type: 'boolean',
-        default: true,
+        default: false,
         description:
           "Allow visitors to dictate into the message box. Recognition runs on the visitor's device; the microphone is only shown where the browser can do that.",
       },
       enableToolSelection: {
         title: 'Enable tool selection',
         type: 'boolean',
-        default: true,
+        default: false,
         description:
           'Allow users to enable or disable tools and MCP connectors from the chat UI.',
       },

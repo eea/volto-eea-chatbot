@@ -62,6 +62,8 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/hooks', () => ({
   })),
 }));
 
+const mockComposerProps = vi.hoisted(() => vi.fn());
+
 vi.mock(
   '@eeacms/volto-eea-chatbot/ChatBlock/components/AutoResizeTextarea',
   async () => {
@@ -83,45 +85,55 @@ vi.mock(
             onSubmit,
             value,
             onChange,
+            availableTools,
+            selectedToolIds,
+            onEnableTool,
           },
           ref,
-        ) => (
-          <div>
-            <textarea
-              ref={ref}
-              data-testid="autoresize-textarea"
-              placeholder={placeholder}
-              value={value ?? ''}
-              onChange={(e) => onChange?.(e.target.value)}
-            />
-            {sendLeading && (
-              <div data-testid="mock-send-leading">{sendLeading}</div>
-            )}
-            <button
-              type="button"
-              aria-label="Send"
-              disabled={!canSubmit}
-              onClick={() => onSubmit?.({ message: 'typed question' })}
-            />
-            {toolbarLeft && (
-              <div data-testid="mock-toolbar-left">{toolbarLeft}</div>
-            )}
-            {toolbarRight && (
-              <div data-testid="mock-toolbar-right">{toolbarRight}</div>
-            )}
-            {stopButton === 'input' && isStreaming && (
-              <button data-testid="mock-stop-button" onClick={onCancel}>
-                Stop
+        ) => {
+          mockComposerProps({
+            availableTools,
+            selectedToolIds,
+            onEnableTool,
+          });
+          return (
+            <div>
+              <textarea
+                ref={ref}
+                data-testid="autoresize-textarea"
+                placeholder={placeholder}
+                value={value ?? ''}
+                onChange={(e) => onChange?.(e.target.value)}
+              />
+              {sendLeading && (
+                <div data-testid="mock-send-leading">{sendLeading}</div>
+              )}
+              <button
+                type="button"
+                aria-label="Send"
+                disabled={!canSubmit}
+                onClick={() => onSubmit?.({ message: 'typed question' })}
+              />
+              {toolbarLeft && (
+                <div data-testid="mock-toolbar-left">{toolbarLeft}</div>
+              )}
+              {toolbarRight && (
+                <div data-testid="mock-toolbar-right">{toolbarRight}</div>
+              )}
+              {stopButton === 'input' && isStreaming && (
+                <button data-testid="mock-stop-button" onClick={onCancel}>
+                  Stop
+                </button>
+              )}
+              <button
+                data-testid="mock-submit-button"
+                onClick={() => onSubmit && onSubmit({ message: 'follow-up' })}
+              >
+                Submit
               </button>
-            )}
-            <button
-              data-testid="mock-submit-button"
-              onClick={() => onSubmit && onSubmit({ message: 'follow-up' })}
-            >
-              Submit
-            </button>
-          </div>
-        ),
+            </div>
+          );
+        },
       ),
     };
   },
@@ -174,13 +186,27 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/components/Icon', () => ({
 vi.mock(
   '.',
   () => ({
-    ChatMessage: () => <div data-testid="chat-message" />,
+    ChatMessage: ({ enableDownload, enableShare, chatSessionId }) => (
+      <div
+        data-testid="chat-message"
+        data-enable-download={String(enableDownload)}
+        data-enable-share={String(enableShare)}
+        data-chat-session-id={chatSessionId ?? ''}
+      />
+    ),
   }),
   { virtual: true },
 );
 
 vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/chat', () => ({
-  ChatMessage: () => <div data-testid="chat-message" />,
+  ChatMessage: ({ enableDownload, enableShare, chatSessionId }) => (
+    <div
+      data-testid="chat-message"
+      data-enable-download={String(enableDownload)}
+      data-enable-share={String(enableShare)}
+      data-chat-session-id={chatSessionId ?? ''}
+    />
+  ),
 }));
 
 const mockPersona = {
@@ -673,6 +699,169 @@ describe('ChatWindow', () => {
     ).not.toBeInTheDocument();
   });
 
+  describe('enableToolSelection gating', () => {
+    const toolSelectionTools = [
+      { id: 1, name: 'internal_search', display_name: 'Internal Search' },
+      {
+        id: 10,
+        name: 'data',
+        display_name: 'Data Connector',
+        mcp_server_id: 1,
+      },
+    ];
+
+    it.each([
+      ['omitted', {}],
+      ['false', { enableToolSelection: false }],
+    ])(
+      'hides McpToolSelector, omits composer tool props, and disables controller tool selection when enableToolSelection is %s',
+      (_label, flagProp) => {
+        const mockEnableTool = vi.fn();
+        useChatController.mockReturnValue({
+          ...emptyChatController(),
+          selectedToolIds: [1],
+          availableTools: toolSelectionTools,
+          enableTool: mockEnableTool,
+        });
+
+        render(<ChatWindowWrapped persona={mockPersona} {...flagProp} />);
+        expect(
+          screen.queryByRole('button', { name: /Tools/i }),
+        ).not.toBeInTheDocument();
+        expect(mockComposerProps).toHaveBeenLastCalledWith({
+          availableTools: undefined,
+          selectedToolIds: undefined,
+          onEnableTool: undefined,
+        });
+        expect(useChatController).toHaveBeenCalledWith(
+          expect.objectContaining({ enableToolSelection: false }),
+        );
+      },
+    );
+
+    it('renders McpToolSelector, passes composer tool props, and enables controller tool selection when enableToolSelection is true', () => {
+      const mockEnableTool = vi.fn();
+      useChatController.mockReturnValue({
+        ...emptyChatController(),
+        selectedToolIds: [1],
+        availableTools: toolSelectionTools,
+        enableTool: mockEnableTool,
+      });
+
+      render(
+        <ChatWindowWrapped persona={mockPersona} enableToolSelection={true} />,
+      );
+      expect(
+        screen.getByRole('button', { name: /Tools/i }),
+      ).toBeInTheDocument();
+      expect(mockComposerProps).toHaveBeenLastCalledWith({
+        availableTools: toolSelectionTools,
+        selectedToolIds: [1],
+        onEnableTool: mockEnableTool,
+      });
+      expect(useChatController).toHaveBeenCalledWith(
+        expect.objectContaining({ enableToolSelection: true }),
+      );
+    });
+  });
+
+  it('defaults enableDownload and enableShare to false when omitted', () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      messages: [{ messageId: 1, type: 'assistant', message: 'Hello' }],
+      chatSessionId: 'test-session-123',
+    });
+
+    render(<ChatWindowWrapped persona={mockPersona} />);
+    const messageEl = screen.getByTestId('chat-message');
+    expect(messageEl).toHaveAttribute('data-enable-download', 'false');
+    expect(messageEl).toHaveAttribute('data-enable-share', 'false');
+  });
+
+  it('passes enableDownload and enableShare as true when explicitly enabled', () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      messages: [{ messageId: 1, type: 'assistant', message: 'Hello' }],
+      chatSessionId: 'test-session-123',
+    });
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        enableDownload={true}
+        enableShare={true}
+      />,
+    );
+    const messageEl = screen.getByTestId('chat-message');
+    expect(messageEl).toHaveAttribute('data-enable-download', 'true');
+    expect(messageEl).toHaveAttribute('data-enable-share', 'true');
+  });
+
+  it('honours legacy enableExport when enableDownload is omitted', () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      messages: [{ messageId: 1, type: 'assistant', message: 'Hello' }],
+      chatSessionId: 'test-session-123',
+    });
+
+    render(<ChatWindowWrapped persona={mockPersona} enableExport={true} />);
+    expect(screen.getByTestId('chat-message')).toHaveAttribute(
+      'data-enable-download',
+      'true',
+    );
+  });
+
+  it('keeps explicit enableDownload=false winning over legacy enableExport=true', () => {
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      messages: [{ messageId: 1, type: 'assistant', message: 'Hello' }],
+      chatSessionId: 'test-session-123',
+    });
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        enableDownload={false}
+        enableExport={true}
+      />,
+    );
+    expect(screen.getByTestId('chat-message')).toHaveAttribute(
+      'data-enable-download',
+      'false',
+    );
+  });
+
+  it('loads shared session via initialChatSessionId even when enableShare is false', async () => {
+    const mockLoadChatSession = vi.fn();
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      loadChatSession: mockLoadChatSession,
+    });
+
+    getSharedChatSession.mockResolvedValueOnce({
+      chat_session_id: 'shared-uuid-off',
+      messages: [{ message_id: 1, message: 'Shared while disabled' }],
+    });
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared while disabled' },
+    ]);
+
+    render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-off"
+        enableShare={false}
+      />,
+    );
+
+    expect(getSharedChatSession).toHaveBeenCalledWith('shared-uuid-off');
+    await waitFor(() => {
+      expect(mockLoadChatSession).toHaveBeenCalledWith('shared-uuid-off', [
+        { messageId: 1, type: 'assistant', message: 'Shared while disabled' },
+      ]);
+    });
+  });
+
   it('renders McpToolSelector when availableTools are present', () => {
     useChatController.mockReturnValueOnce({
       onSubmit: vi.fn(),
@@ -770,14 +959,20 @@ describe('ChatWindow', () => {
     });
 
     render(<ChatWindowWrapped persona={mockPersona} enableDownload={true} />);
-    expect(screen.getByTestId('chat-message')).toBeInTheDocument();
+    const messageEl = screen.getByTestId('chat-message');
+    expect(messageEl).toBeInTheDocument();
+    expect(messageEl).toHaveAttribute('data-enable-download', 'true');
+    expect(messageEl).toHaveAttribute(
+      'data-chat-session-id',
+      'test-session-123',
+    );
   });
 
   it('does not render ChatExportDropdown in toolbarRight when enableDownload is false', () => {
-    useChatController.mockReturnValueOnce({
+    useChatController.mockReturnValue({
       onSubmit: vi.fn(),
       onFetchRelatedQuestions: vi.fn(),
-      messages: [{ role: 'user', message: 'Hi' }],
+      messages: [{ messageId: 1, role: 'user', message: 'Hi' }],
       isStreaming: false,
       isFetchingRelatedQuestions: false,
       clearChat: vi.fn(),
@@ -791,6 +986,10 @@ describe('ChatWindow', () => {
     });
 
     render(<ChatWindowWrapped persona={mockPersona} enableDownload={false} />);
+    expect(screen.getByTestId('chat-message')).toHaveAttribute(
+      'data-enable-download',
+      'false',
+    );
     expect(
       screen.queryByRole('button', { name: /export/i }),
     ).not.toBeInTheDocument();

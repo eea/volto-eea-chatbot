@@ -4,9 +4,9 @@ import debug from 'debug';
 
 import fs from 'fs';
 import {
-  DEFAULT_SEED_QUESTIONS_COUNT,
   extractQuestions,
   buildQuestionsPrompt,
+  normalizeSeedCount,
   normalizeTopics,
 } from './ChatBlock/utils/seedQuestions';
 import {
@@ -633,6 +633,15 @@ function isStreamErrorPacket(packet) {
   );
 }
 
+function questionsGenerationFailure(reason, status) {
+  return {
+    questions: [],
+    streamErrored: false,
+    failureReason: reason,
+    failureStatus: status,
+  };
+}
+
 async function generateQuestions({
   onyxUrl,
   apiKey,
@@ -657,7 +666,10 @@ async function generateQuestions({
     log(
       `Questions assistant ${numericAssistantId} not found on Onyx (${checkRes.status})`,
     );
-    return { questions: [], streamErrored: false };
+    return questionsGenerationFailure(
+      checkRes.status === 404 ? 'unknown assistant' : 'assistant lookup failed',
+      checkRes.status,
+    );
   }
 
   const sessionRes = await fetch(`${onyxUrl}/api/chat/create-chat-session`, {
@@ -677,7 +689,10 @@ async function generateQuestions({
     log(
       `Failed to create session for assistant ${numericAssistantId} (${sessionRes.status})`,
     );
-    return { questions: [], streamErrored: false };
+    return questionsGenerationFailure(
+      'session creation failed',
+      sessionRes.status,
+    );
   }
 
   const sessionData = await sessionRes.json();
@@ -744,7 +759,7 @@ async function generateQuestions({
     log(
       `Failed to send message to questions assistant ${numericAssistantId} (${sendRes.status})`,
     );
-    return { questions: [], streamErrored: false };
+    return questionsGenerationFailure('send failed', sendRes.status);
   }
 
   const rawText = await sendRes.text();
@@ -791,6 +806,28 @@ async function generateQuestions({
   };
 }
 
+function logSeedQuestionsFailure(reason, status, detail) {
+  const details = [];
+  if (typeof status === 'number') {
+    details.push(`HTTP ${status}`);
+  }
+  if (detail) {
+    details.push(detail);
+  }
+  const detailText = details.length ? ` (${details.join(', ')})` : '';
+  console.error(
+    `Seed questions generation ended without a stored set: ${reason}${detailText}`,
+  );
+}
+
+function getSeedQuestionsErrorKind(error) {
+  const causeCode = error?.cause?.code;
+  if (typeof causeCode === 'string') {
+    return causeCode;
+  }
+  return typeof error?.name === 'string' ? error.name : undefined;
+}
+
 function startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs }) {
   const controller = new AbortController();
   let sharedPromise;
@@ -799,27 +836,43 @@ function startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs }) {
 
   const runGeneration = async () => {
     let stored = false;
+    let failureReason = 'empty result';
+    let failureStatus;
     try {
-      const { questions, streamErrored } = await generateQuestions({
+      const result = await generateQuestions({
         ...generationArgs,
         signal: controller.signal,
       });
       if (timedOut) {
         return [];
       }
-      if (!streamErrored && questions.length > 0) {
+      const { questions, streamErrored } = result;
+      if (streamErrored) {
+        failureReason = 'error packet in stream';
+      } else if (questions.length === 0) {
+        failureReason = result.failureReason || 'empty result';
+        failureStatus = result.failureStatus;
+      } else {
         stored = setSeedQuestionsCache(cacheKey, questions, ttlMs);
+        if (!stored) {
+          failureReason = 'result too large';
+        }
       }
       if (!stored) {
         markSeedQuestionsRefreshCooldown(cacheKey, ttlMs);
+        logSeedQuestionsFailure(failureReason, failureStatus);
       }
       return questions;
     } catch (error) {
       if (timedOut) {
         return [];
       }
-      console.error('Error in handleQuestions:', error);
       markSeedQuestionsRefreshCooldown(cacheKey, ttlMs);
+      logSeedQuestionsFailure(
+        'request failed',
+        typeof error?.status === 'number' ? error.status : undefined,
+        getSeedQuestionsErrorKind(error),
+      );
       return [];
     } finally {
       clearTimeout(timeoutId);
@@ -861,15 +914,10 @@ function normalizeSeedPersona(persona) {
   };
 }
 
-function normalizeSeedCount(count) {
-  const numericCount = Number(count);
-  return numericCount > 0 ? numericCount : DEFAULT_SEED_QUESTIONS_COUNT;
-}
-
-function sendQuestions(res, questions) {
+function sendQuestions(res, questions, extra = {}) {
   res.status(200);
   res.set('Content-Type', 'application/json');
-  res.send({ questions: [...questions] });
+  res.send({ questions: [...questions], ...extra });
 }
 
 function shouldStartSeedQuestionsRefresh(cachedEntry, cacheKey) {
@@ -1011,13 +1059,9 @@ async function handleQuestions(req, res) {
       });
     }
     if (body.wait === false) {
-      // Answer without holding the request; the shared generation stores the set.
-      sharedPromise.catch((error) => {
-        console.error('Error in handleQuestions:', error);
-      });
-      res.status(200);
-      res.set('Content-Type', 'application/json');
-      res.send({ questions: [], pending: true });
+      // Answer without holding the request; the shared generation stores the set
+      // and logs its own failure.
+      sendQuestions(res, [], { pending: true });
       return;
     }
     const questions = await sharedPromise;

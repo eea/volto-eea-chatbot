@@ -5,6 +5,8 @@ import {
   resetSeedQuestionsCache,
 } from './seedQuestionsCache';
 
+const realSetTimeout = setTimeout;
+
 vi.mock('superagent', () => ({
   post: vi.fn().mockReturnValue({
     type: vi.fn().mockReturnValue({
@@ -2341,6 +2343,14 @@ describe('POST /_rq/questions', () => {
       const resEmpty = makeRes();
       await middleware(seedReq, resEmpty, next);
       expect(resEmpty.send).toHaveBeenCalledWith({ questions: [] });
+      expect(consoleSpy).toHaveBeenCalledTimes(3);
+      const loggedLines = consoleSpy.mock.calls.map((call) =>
+        call.map(String).join(' '),
+      );
+      expect(loggedLines[0]).toContain('unknown assistant');
+      expect(loggedLines[0]).toContain('404');
+      expect(loggedLines[1]).toContain('request failed');
+      expect(loggedLines[2]).toContain('empty result');
       nodeFetch.mockClear();
 
       // Next request must still fetch and then cache the real questions
@@ -2355,6 +2365,9 @@ describe('POST /_rq/questions', () => {
     });
 
     it('does not store partial content when the stream ends with an error packet', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
       const errorStream = [
         JSON.stringify({
           ind: 0,
@@ -2373,6 +2386,10 @@ describe('POST /_rq/questions', () => {
       expect(res.send).toHaveBeenCalledWith({
         questions: ['Partial question?', 'Cut off'],
       });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      expect(consoleSpy.mock.calls[0].map(String).join(' ')).toContain(
+        'error packet in stream',
+      );
 
       nodeFetch.mockClear();
       mockSuccessfulGeneration(['1. Whole question?']);
@@ -2390,9 +2407,14 @@ describe('POST /_rq/questions', () => {
       expect(res3.send).toHaveBeenCalledWith({
         questions: ['Whole question?'],
       });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      consoleSpy.mockRestore();
     });
 
     it('does not store partial content when a raw error line follows it', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
       const errorStream = [
         JSON.stringify({
           ind: 0,
@@ -2408,6 +2430,10 @@ describe('POST /_rq/questions', () => {
       expect(res.send).toHaveBeenCalledWith({
         questions: ['Raw partial?', 'Half'],
       });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      expect(consoleSpy.mock.calls[0].map(String).join(' ')).toContain(
+        'error packet in stream',
+      );
 
       nodeFetch.mockClear();
       mockSuccessfulGeneration(['1. Whole after raw error?']);
@@ -2425,6 +2451,7 @@ describe('POST /_rq/questions', () => {
       expect(res3.send).toHaveBeenCalledWith({
         questions: ['Whole after raw error?'],
       });
+      consoleSpy.mockRestore();
     });
 
     it('does not treat a null error value as an error packet', async () => {
@@ -2805,6 +2832,9 @@ describe('POST /_rq/questions', () => {
     });
 
     it('returns an oversized set (> 10 KB UTF-8 JSON) to the visitor without storing it', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
       // 'é' is 2 bytes in UTF-8; 5200 chars = 10400 bytes > 10240 bytes even though length < 10240
       const oversizedQuestion = `${'é'.repeat(5200)}?`;
       mockSuccessfulGeneration([oversizedQuestion]);
@@ -2822,6 +2852,10 @@ describe('POST /_rq/questions', () => {
       expect(res1.send).toHaveBeenCalledWith({
         questions: [oversizedQuestion],
       });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      expect(consoleSpy.mock.calls[0].map(String).join(' ')).toContain(
+        'result too large',
+      );
       nodeFetch.mockClear();
 
       // Next request must fetch again because the oversized set was not stored
@@ -2832,6 +2866,8 @@ describe('POST /_rq/questions', () => {
       expect(res2.send).toHaveBeenCalledWith({
         questions: ['Small question?'],
       });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      consoleSpy.mockRestore();
     });
 
     it('isolates stored questions so mutating a response does not change the cached set', async () => {
@@ -3029,29 +3065,38 @@ describe('POST /_rq/questions', () => {
         setup: () => {
           nodeFetch.mockResolvedValue({ ok: false, status: 404 });
         },
-        expectErrorLog: false,
+        expectedLog: 'unknown assistant (HTTP 404)',
       },
       {
         label: 'empty result',
         setup: () => mockSuccessfulGeneration([]),
-        expectErrorLog: false,
+        expectedLog: 'empty result',
       },
       {
         label: 'thrown error',
         setup: () => nodeFetch.mockRejectedValue(new Error('network down')),
-        expectErrorLog: true,
+        expectedLog: 'request failed',
       },
     ])(
       'gives all waiters an empty list and logs once when a shared generation ends in $label, then retries on the next request',
-      async ({ setup, expectErrorLog }) => {
+      async ({ setup, expectedLog }) => {
         const consoleSpy = vi
           .spyOn(console, 'error')
           .mockImplementation(() => {});
         setup();
+        const body = {
+          assistantId: 42,
+          topics: ['SecretTopic'],
+          count: 2,
+          persona: {
+            name: 'SecretPersona',
+            description: 'SecretDescription',
+          },
+        };
 
         const runs = Array.from({ length: 5 }, () => {
           const res = makeRes();
-          const promise = middleware(makeQuestionReq(), res, next);
+          const promise = middleware(makeQuestionReq(body), res, next);
           return { res, promise };
         });
 
@@ -3065,12 +3110,18 @@ describe('POST /_rq/questions', () => {
           );
           expect(res.send).toHaveBeenCalledWith({ questions: [] });
         }
-        expect(consoleSpy).toHaveBeenCalledTimes(expectErrorLog ? 1 : 0);
+        expect(consoleSpy).toHaveBeenCalledTimes(1);
+        const loggedLine = consoleSpy.mock.calls[0].map(String).join(' ');
+        expect(loggedLine).toContain(expectedLog);
+        expect(loggedLine).not.toContain('\n');
+        expect(loggedLine).not.toContain('SecretPersona');
+        expect(loggedLine).not.toContain('SecretDescription');
+        expect(loggedLine).not.toContain('SecretTopic');
         nodeFetch.mockClear();
 
         mockSuccessfulGeneration(['1. Recovered question?']);
         const recoveredRes = makeRes();
-        await middleware(makeQuestionReq(), recoveredRes, next);
+        await middleware(makeQuestionReq(body), recoveredRes, next);
         expect(nodeFetch).toHaveBeenCalledTimes(3);
         expect(recoveredRes.send).toHaveBeenCalledWith({
           questions: ['Recovered question?'],
@@ -3078,6 +3129,131 @@ describe('POST /_rq/questions', () => {
         consoleSpy.mockRestore();
       },
     );
+
+    it.each([
+      {
+        label: 'unknown assistant',
+        setup: () => nodeFetch.mockResolvedValue({ ok: false, status: 404 }),
+        expectedLog: 'unknown assistant (HTTP 404)',
+      },
+      {
+        label: 'failed session',
+        setup: () =>
+          nodeFetch.mockImplementation((url) => {
+            if (url.includes('/api/persona/')) {
+              return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: () => Promise.resolve({ id: 42 }),
+              });
+            }
+            if (url.includes('/api/chat/create-chat-session')) {
+              return Promise.resolve({ ok: false, status: 500 });
+            }
+            return Promise.resolve({ ok: false, status: 404 });
+          }),
+        expectedLog: 'session creation failed (HTTP 500)',
+      },
+      {
+        label: 'failed send',
+        setup: () =>
+          nodeFetch.mockImplementation((url) => {
+            if (url.includes('/api/persona/')) {
+              return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: () => Promise.resolve({ id: 42 }),
+              });
+            }
+            if (url.includes('/api/chat/create-chat-session')) {
+              return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: () =>
+                  Promise.resolve({ chat_session_id: 'session-send' }),
+              });
+            }
+            if (url.includes('/api/chat/send-chat-message')) {
+              return Promise.resolve({ ok: false, status: 503 });
+            }
+            return Promise.resolve({ ok: false, status: 404 });
+          }),
+        expectedLog: 'send failed (HTTP 503)',
+      },
+    ])(
+      'logs one failure line naming the reason and HTTP status when the generation fails at the $label step',
+      async ({ setup, expectedLog }) => {
+        const consoleSpy = vi
+          .spyOn(console, 'error')
+          .mockImplementation(() => {});
+        setup();
+
+        const res = makeRes();
+        await middleware(makeQuestionReq(), res, next);
+
+        expect(res.send).toHaveBeenCalledWith({ questions: [] });
+        expect(consoleSpy).toHaveBeenCalledTimes(1);
+        const loggedLine = consoleSpy.mock.calls[0].map(String).join(' ');
+        expect(loggedLine).toContain(expectedLog);
+        expect(loggedLine).not.toContain('\n');
+        consoleSpy.mockRestore();
+      },
+    );
+
+    it('logs the cause code but not the message when the generation fails with a TypeError cause', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const error = new TypeError('Secret TypeError message');
+      error.cause = { code: 'ECONNREFUSED' };
+      nodeFetch.mockRejectedValue(error);
+
+      const res = makeRes();
+      await middleware(makeQuestionReq(), res, next);
+
+      expect(res.send).toHaveBeenCalledWith({ questions: [] });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      const loggedLine = consoleSpy.mock.calls[0].map(String).join(' ');
+      expect(loggedLine).toContain('request failed (ECONNREFUSED)');
+      expect(loggedLine).not.toContain('Secret TypeError message');
+      expect(loggedLine).not.toContain('\n');
+      consoleSpy.mockRestore();
+    });
+
+    it('logs the error name but not the message when invalid JSON makes the generation fail', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      nodeFetch.mockImplementation((url) => {
+        if (url.includes('/api/persona/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ id: 42 }),
+          });
+        }
+        if (url.includes('/api/chat/create-chat-session')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.reject(new SyntaxError('Secret invalid JSON payload')),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+
+      const res = makeRes();
+      await middleware(makeQuestionReq(), res, next);
+
+      expect(res.send).toHaveBeenCalledWith({ questions: [] });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+      const loggedLine = consoleSpy.mock.calls[0].map(String).join(' ');
+      expect(loggedLine).toContain('request failed (SyntaxError)');
+      expect(loggedLine).not.toContain('Secret invalid JSON payload');
+      expect(loggedLine).not.toContain('\n');
+      consoleSpy.mockRestore();
+    });
 
     it('serves a request arriving after shared generation completed from the stored set', async () => {
       const { resolveSend } = createDeferredFetch();
@@ -3560,26 +3736,26 @@ describe('POST /_rq/questions', () => {
         {
           label: 'upstream failure',
           start: () => nodeFetch.mockResolvedValue({ ok: false, status: 404 }),
-          expectErrorLog: false,
+          expectedLog: 'unknown assistant (HTTP 404)',
         },
         {
           label: 'empty result',
           start: () => mockSuccessfulGeneration([]),
-          expectErrorLog: false,
+          expectedLog: 'empty result',
         },
         {
           label: 'thrown error',
           start: () => nodeFetch.mockRejectedValue(new Error('network down')),
-          expectErrorLog: true,
+          expectedLog: 'request failed',
         },
         {
           label: 'oversized result',
           start: () => mockSuccessfulGeneration([`${'é'.repeat(5200)}?`]),
-          expectErrorLog: false,
+          expectedLog: 'result too large',
         },
       ])(
-        'keeps the old set when a refresh ends in $label and blocks a new refresh for 5 minutes and not less',
-        async ({ start, expectErrorLog }) => {
+        'keeps the old set, logs one failure line when a refresh ends in $label and blocks a new refresh for 5 minutes and not less',
+        async ({ start, expectedLog }) => {
           const consoleSpy = vi
             .spyOn(console, 'error')
             .mockImplementation(() => {});
@@ -3599,7 +3775,10 @@ describe('POST /_rq/questions', () => {
           await flushMicrotasks();
           await flushMicrotasks();
 
-          expect(consoleSpy).toHaveBeenCalledTimes(expectErrorLog ? 1 : 0);
+          expect(consoleSpy).toHaveBeenCalledTimes(1);
+          expect(consoleSpy.mock.calls[0].map(String).join(' ')).toContain(
+            expectedLog,
+          );
 
           nodeFetch.mockClear();
           const resInCooldown = makeRes();
@@ -4327,7 +4506,7 @@ describe('POST /_rq/questions', () => {
         });
       });
 
-      it('has no unhandled rejection when a background generation fails after answering pending', async () => {
+      it('has no unhandled rejection and logs once when a background generation fails after answering pending', async () => {
         const consoleSpy = vi
           .spyOn(console, 'error')
           .mockImplementation(() => {});
@@ -4347,9 +4526,12 @@ describe('POST /_rq/questions', () => {
         });
         await flushMicrotasks();
         await flushMicrotasks();
-        await Promise.resolve();
+        await new Promise((resolve) => realSetTimeout(resolve, 0));
 
         expect(unhandled).not.toHaveBeenCalled();
+        expect(consoleSpy).toHaveBeenCalledTimes(1);
+        const loggedLine = consoleSpy.mock.calls[0].map(String).join(' ');
+        expect(loggedLine).toContain('request failed');
         process.off('unhandledRejection', unhandled);
         consoleSpy.mockRestore();
       });

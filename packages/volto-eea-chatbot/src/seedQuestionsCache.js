@@ -1,8 +1,5 @@
 import crypto from 'crypto';
-import {
-  DEFAULT_SEED_QUESTIONS_COUNT,
-  normalizeTopics,
-} from './ChatBlock/utils/seedQuestions';
+import { normalizeTopics } from './ChatBlock/utils/seedQuestions';
 
 export const DEFAULT_SERVER_SEED_QUESTIONS_CACHE_MINUTES = 60;
 export const MAX_SEED_QUESTIONS_CACHE_ENTRIES = 200;
@@ -42,15 +39,13 @@ export function buildSeedQuestionsCacheKey({
     ? String(persona.description)
     : '';
   const normalizedTopics = normalizeTopics(topics);
-  const normalizedCount =
-    Number(count) > 0 ? Number(count) : DEFAULT_SEED_QUESTIONS_COUNT;
 
   const serialized = JSON.stringify([
     numericAssistantId,
     personaName,
     personaDescription,
     normalizedTopics,
-    normalizedCount,
+    count,
   ]);
 
   return crypto.createHash('sha256').update(serialized).digest('hex');

@@ -4,6 +4,7 @@ import { debounce } from '@eeacms/volto-eea-chatbot/ChatBlock/utils';
 import {
   DEFAULT_SEED_QUESTIONS_COUNT,
   dedupeQuestions,
+  normalizeSeedCount,
   normalizeTopics,
 } from '@eeacms/volto-eea-chatbot/ChatBlock/utils/seedQuestions';
 
@@ -108,13 +109,10 @@ export default function EmptyState(props) {
     const hasPredefined = predefinedPrompts.length > 0;
     timeoutId = setTimeout(
       () => {
-        if (!isMounted || isSettled) return;
-        isSettled = true;
-        clearTimer();
+        settle([]);
         if (controller) {
           controller.abort();
         }
-        setIsLoading(false);
       },
       hasPredefined
         ? PREDEFINED_FALLBACK_TIMEOUT_MS
@@ -145,13 +143,8 @@ export default function EmptyState(props) {
       body: JSON.stringify(payload),
       ...(controller ? { signal: controller.signal } : {}),
     })
-      .then((res) =>
-        res.ok
-          ? res.json().catch(() => ({ questions: [] }))
-          : { questions: [] },
-      )
+      .then((res) => (res.ok ? res.json() : { questions: [] }))
       .then((data) => {
-        if (!isMounted || isSettled) return;
         settle(dedupeQuestions(data?.questions));
       })
       .catch(() => {
@@ -196,11 +189,7 @@ export default function EmptyState(props) {
 
   const showLoading = Boolean(enableGeneratedSeedQuestions) && isLoading;
   const expectedQuestionCount =
-    predefinedPrompts.length > 0
-      ? predefinedPrompts.length
-      : Number(seedQuestionsCount) > 0
-        ? Math.floor(Number(seedQuestionsCount))
-        : DEFAULT_SEED_QUESTIONS_COUNT;
+    predefinedPrompts.length || normalizeSeedCount(seedQuestionsCount);
   const placeholderCount = Math.min(
     expectedQuestionCount,
     MAX_STARTER_PLACEHOLDERS,

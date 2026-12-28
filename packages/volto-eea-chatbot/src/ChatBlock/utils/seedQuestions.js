@@ -4,6 +4,17 @@
 export const DEFAULT_SEED_QUESTIONS_COUNT = 4;
 
 /**
+ * Normalize a requested seed questions count to a positive number.
+ *
+ * @param {string|number} [count]
+ * @returns {number}
+ */
+export function normalizeSeedCount(count) {
+  const numericCount = Number(count);
+  return numericCount > 0 ? numericCount : DEFAULT_SEED_QUESTIONS_COUNT;
+}
+
+/**
  * Utility functions for extracting and parsing seed and related questions.
  */
 
@@ -223,8 +234,7 @@ export function buildSeedPrompt({
   persona,
 } = {}) {
   const normalizedTopics = normalizeTopics(topics);
-  const targetCount =
-    Number(count) > 0 ? Number(count) : DEFAULT_SEED_QUESTIONS_COUNT;
+  const targetCount = normalizeSeedCount(count);
   const hasPersona = Boolean(persona?.name);
   const hasTopics = normalizedTopics.length > 0;
 

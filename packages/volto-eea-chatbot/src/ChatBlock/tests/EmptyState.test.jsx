@@ -224,17 +224,45 @@ describe('EmptyState', () => {
       };
     };
 
+    const controllableFetchSequence = () => {
+      const calls = [];
+      const fetchMock = vi.fn((url, options) => {
+        let resolveFetch;
+        let rejectFetch;
+        const promise = new Promise((resolve, reject) => {
+          resolveFetch = resolve;
+          rejectFetch = reject;
+        });
+        calls.push({
+          signal: options?.signal,
+          resolveWith: (data, { ok = true } = {}) =>
+            resolveFetch({
+              ok,
+              json: () => Promise.resolve(data),
+            }),
+          rejectWith: (error) => rejectFetch(error),
+        });
+        return promise;
+      });
+      global.fetch = fetchMock;
+
+      return { fetchMock, calls };
+    };
+
     const trapLocalStorage = () => {
       previousLocalStorage = Object.getOwnPropertyDescriptor(
         window,
         'localStorage',
       );
+      let accessCount = 0;
       Object.defineProperty(window, 'localStorage', {
         get() {
-          throw new Error('localStorage must not be accessed');
+          accessCount += 1;
+          return undefined;
         },
         configurable: true,
       });
+      return () => accessCount;
     };
 
     const restoreLocalStorage = () => {
@@ -788,7 +816,7 @@ describe('EmptyState', () => {
     });
 
     it('does not read or write localStorage and ignores old cached entries', async () => {
-      trapLocalStorage();
+      const localStorageAccesses = trapLocalStorage();
       try {
         const fetch = controllableFetch();
         const component = renderAndTrack({
@@ -804,6 +832,7 @@ describe('EmptyState', () => {
         });
 
         expect(titles(component)).toEqual(['Generated Q1']);
+        expect(localStorageAccesses()).toBe(0);
       } finally {
         restoreLocalStorage();
       }
@@ -926,6 +955,63 @@ describe('EmptyState', () => {
       expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
+    it('keeps loading for the new assistant when the previous request resolves with questions after an assistant switch', async () => {
+      await assertStaleAnswerIgnored((call) =>
+        call.resolveWith({ questions: ['A Question'] }),
+      );
+    });
+
+    it('keeps loading for the new assistant when the previous request rejects with AbortError after an assistant switch', async () => {
+      await assertStaleAnswerIgnored((call) =>
+        call.rejectWith(
+          Object.assign(new Error('The operation was aborted.'), {
+            name: 'AbortError',
+          }),
+        ),
+      );
+    });
+
+    async function assertStaleAnswerIgnored(settleA) {
+      const fetch = controllableFetchSequence();
+      const component = renderAndTrack({
+        onChoice: onChoiceMock,
+        enableGeneratedSeedQuestions: true,
+        qgenAsistantId: 24,
+        persona: { id: 1, name: 'Persona A', starter_messages: [] },
+      });
+      expect(fetch.calls).toHaveLength(1);
+      const signalA = fetch.calls[0].signal;
+      expect(signalA.aborted).toBe(false);
+
+      await updateComponent(component, {
+        onChoice: onChoiceMock,
+        enableGeneratedSeedQuestions: true,
+        qgenAsistantId: 24,
+        persona: { id: 2, name: 'Persona B', starter_messages: [] },
+      });
+      expect(fetch.calls).toHaveLength(2);
+      expect(signalA.aborted).toBe(true);
+      const signalB = fetch.calls[1].signal;
+      expect(signalB.aborted).toBe(false);
+
+      await renderer.act(async () => {
+        settleA(fetch.calls[0]);
+        await flushPromises();
+      });
+
+      expect(skeletonRows(component)).toHaveLength(4);
+      expect(starterContainer(component).props['aria-busy']).toBe('true');
+      expect(titles(component)).toEqual([]);
+
+      await renderer.act(async () => {
+        fetch.calls[1].resolveWith({ questions: ['B Question'] });
+        await flushPromises();
+      });
+      expect(titles(component)).toEqual(['B Question']);
+      expect(skeletonRows(component)).toHaveLength(0);
+      expect(signalB.aborted).toBe(false);
+    }
+
     it('turning generation off sends no request and shows the usual prompts without loading state', async () => {
       const fetchMock = vi.fn(() => new Promise(() => {}));
       global.fetch = fetchMock;
@@ -967,7 +1053,7 @@ describe('EmptyState', () => {
     });
 
     it('does not show loading state, send a request, or touch localStorage when generation is off', () => {
-      trapLocalStorage();
+      const localStorageAccesses = trapLocalStorage();
       try {
         const fetchMock = vi.fn();
         global.fetch = fetchMock;
@@ -984,6 +1070,7 @@ describe('EmptyState', () => {
         expect(titles(component)).toEqual(['Static A']);
         expect(skeletonRows(component)).toHaveLength(0);
         expect(starterContainer(component).props['aria-busy']).toBeUndefined();
+        expect(localStorageAccesses()).toBe(0);
       } finally {
         restoreLocalStorage();
       }

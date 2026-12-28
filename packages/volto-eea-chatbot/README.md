@@ -243,6 +243,11 @@ This document lists the environment variables used in the Volto Chatbot project.
 - `ONYX_API_KEY`
   The API key for authenticating with the Onyx service. This is the recommended authentication method.
 
+- `ONYX_SEED_QUESTIONS_CACHE_MINUTES`
+  Lifetime in minutes for the server-side in-memory cache of generated seed
+  questions (`/_rq/questions`). Set to `0` to disable caching.
+  Default: `60`.
+
 - `RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS`
   Maximum number of characters of earlier conversation carried into a new chat
   session when a visitor continues a shared conversation or switches assistant.

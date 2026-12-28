@@ -7,6 +7,12 @@ import {
   extractQuestions,
   buildQuestionsPrompt,
 } from './ChatBlock/utils/seedQuestions';
+import {
+  buildSeedQuestionsCacheKey,
+  getSeedQuestionsCache,
+  getSeedQuestionsCacheTtlMs,
+  setSeedQuestionsCache,
+} from './seedQuestionsCache';
 
 const log = debug('volto-eea-chatbot');
 // import readline from 'readline';
@@ -599,6 +605,149 @@ async function send_onyx_request(
   }
 }
 
+async function generateQuestions({
+  onyxUrl,
+  apiKey,
+  numericAssistantId,
+  query,
+  answer,
+  topics,
+  count,
+  persona,
+}) {
+  const checkRes = await fetch(`${onyxUrl}/api/persona/${numericAssistantId}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  if (!checkRes.ok) {
+    log(
+      `Questions assistant ${numericAssistantId} not found on Onyx (${checkRes.status})`,
+    );
+    return [];
+  }
+
+  const sessionRes = await fetch(`${onyxUrl}/api/chat/create-chat-session`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      persona_id: numericAssistantId,
+      description: query ? `Q: ${query}` : 'Seed questions',
+    }),
+  });
+
+  if (!sessionRes.ok) {
+    log(
+      `Failed to create session for assistant ${numericAssistantId} (${sessionRes.status})`,
+    );
+    return [];
+  }
+
+  const sessionData = await sessionRes.json();
+  const chatSessionId = sessionData?.chat_session_id;
+
+  const prompt = buildQuestionsPrompt({
+    query,
+    answer,
+    topics,
+    count,
+    persona,
+  });
+
+  let sendUrl = `${onyxUrl}/api/chat/send-chat-message`;
+  let sendRes = await fetch(sendUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message: prompt,
+      alternate_assistant_id: numericAssistantId,
+      chat_session_id: chatSessionId,
+      parent_message_id: null,
+      file_descriptors: [],
+      internal_search_filters: null,
+      deep_research: false,
+      stream: true,
+    }),
+  });
+
+  if (sendRes.status === 404) {
+    sendUrl = `${onyxUrl}/api/chat/send-message`;
+    sendRes = await fetch(sendUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: prompt,
+        alternate_assistant_id: numericAssistantId,
+        chat_session_id: chatSessionId,
+        parent_message_id: null,
+        search_doc_ids: null,
+        file_descriptors: [],
+        regenerate: false,
+        retrieval_options: {
+          run_search: 'auto',
+          real_time: true,
+          filters: null,
+        },
+        prompt_override: {},
+        llm_override: null,
+        use_agentic_search: false,
+      }),
+    });
+  }
+
+  if (!sendRes.ok) {
+    log(
+      `Failed to send message to questions assistant ${numericAssistantId} (${sendRes.status})`,
+    );
+    return [];
+  }
+
+  const rawText = await sendRes.text();
+  let accumulatedText = '';
+  let sawJsonPacket = false;
+  const lines = (rawText || '').split('\n');
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const packet = JSON.parse(trimmed);
+      if (Array.isArray(packet) || packet?.questions) {
+        return extractQuestions(trimmed, persona?.name);
+      }
+      sawJsonPacket = true;
+      if (packet.obj?.content) {
+        accumulatedText += packet.obj.content;
+      } else if (packet.content) {
+        accumulatedText += packet.content;
+      } else if (packet.answer_piece) {
+        accumulatedText += packet.answer_piece;
+      }
+    } catch {
+      accumulatedText += line + '\n';
+    }
+  }
+
+  const textToParse =
+    accumulatedText.trim() || !sawJsonPacket
+      ? accumulatedText.trim()
+        ? accumulatedText
+        : rawText
+      : '';
+  return extractQuestions(textToParse, persona?.name);
+}
+
 async function handleQuestions(req, res) {
   const body = req.body || {};
   const queryParams = { ...(req.query || {}) };
@@ -639,27 +788,6 @@ async function handleQuestions(req, res) {
   }
 
   try {
-    const checkRes = await fetch(
-      `${onyxUrl}/api/persona/${numericAssistantId}`,
-      {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-      },
-    );
-
-    if (!checkRes.ok) {
-      log(
-        `Questions assistant ${numericAssistantId} not found on Onyx (${checkRes.status})`,
-      );
-      res.status(200);
-      res.set('Content-Type', 'application/json');
-      res.send({ questions: [] });
-      return;
-    }
-
     const query = body.query || queryParams.query;
     const answer = body.answer || queryParams.answer;
     let topics = body.topics;
@@ -681,32 +809,31 @@ async function handleQuestions(req, res) {
       };
     }
 
-    const sessionRes = await fetch(`${onyxUrl}/api/chat/create-chat-session`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        persona_id: numericAssistantId,
-        description: query ? `Q: ${query}` : 'Seed questions',
-      }),
-    });
+    const ttlMs = getSeedQuestionsCacheTtlMs();
+    const cacheKey =
+      !query && !answer && ttlMs > 0
+        ? buildSeedQuestionsCacheKey({
+            assistantId: numericAssistantId,
+            persona,
+            topics,
+            count,
+          })
+        : null;
 
-    if (!sessionRes.ok) {
-      log(
-        `Failed to create session for assistant ${numericAssistantId} (${sessionRes.status})`,
-      );
-      res.status(200);
-      res.set('Content-Type', 'application/json');
-      res.send({ questions: [] });
-      return;
+    if (cacheKey) {
+      const cached = getSeedQuestionsCache(cacheKey, ttlMs);
+      if (cached) {
+        res.status(200);
+        res.set('Content-Type', 'application/json');
+        res.send({ questions: cached });
+        return;
+      }
     }
 
-    const sessionData = await sessionRes.json();
-    const chatSessionId = sessionData?.chat_session_id;
-
-    const prompt = buildQuestionsPrompt({
+    const questions = await generateQuestions({
+      onyxUrl,
+      apiKey,
+      numericAssistantId,
       query,
       answer,
       topics,
@@ -714,99 +841,9 @@ async function handleQuestions(req, res) {
       persona,
     });
 
-    let sendUrl = `${onyxUrl}/api/chat/send-chat-message`;
-    let sendRes = await fetch(sendUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        message: prompt,
-        alternate_assistant_id: numericAssistantId,
-        chat_session_id: chatSessionId,
-        parent_message_id: null,
-        file_descriptors: [],
-        internal_search_filters: null,
-        deep_research: false,
-        stream: true,
-      }),
-    });
-
-    if (sendRes.status === 404) {
-      sendUrl = `${onyxUrl}/api/chat/send-message`;
-      sendRes = await fetch(sendUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: prompt,
-          alternate_assistant_id: numericAssistantId,
-          chat_session_id: chatSessionId,
-          parent_message_id: null,
-          search_doc_ids: null,
-          file_descriptors: [],
-          regenerate: false,
-          retrieval_options: {
-            run_search: 'auto',
-            real_time: true,
-            filters: null,
-          },
-          prompt_override: {},
-          llm_override: null,
-          use_agentic_search: false,
-        }),
-      });
+    if (cacheKey && questions.length > 0) {
+      setSeedQuestionsCache(cacheKey, questions, ttlMs);
     }
-
-    if (!sendRes.ok) {
-      log(
-        `Failed to send message to questions assistant ${numericAssistantId} (${sendRes.status})`,
-      );
-      res.status(200);
-      res.set('Content-Type', 'application/json');
-      res.send({ questions: [] });
-      return;
-    }
-
-    const rawText = await sendRes.text();
-    let accumulatedText = '';
-    let sawJsonPacket = false;
-    const lines = (rawText || '').split('\n');
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const packet = JSON.parse(trimmed);
-        if (Array.isArray(packet) || packet?.questions) {
-          const directQuestions = extractQuestions(trimmed, persona?.name);
-          res.status(200);
-          res.set('Content-Type', 'application/json');
-          res.send({ questions: directQuestions });
-          return;
-        }
-        sawJsonPacket = true;
-        if (packet.obj?.content) {
-          accumulatedText += packet.obj.content;
-        } else if (packet.content) {
-          accumulatedText += packet.content;
-        } else if (packet.answer_piece) {
-          accumulatedText += packet.answer_piece;
-        }
-      } catch {
-        accumulatedText += line + '\n';
-      }
-    }
-
-    const textToParse =
-      accumulatedText.trim() || !sawJsonPacket
-        ? accumulatedText.trim()
-          ? accumulatedText
-          : rawText
-        : '';
-    const questions = extractQuestions(textToParse, persona?.name);
 
     res.status(200);
     res.set('Content-Type', 'application/json');

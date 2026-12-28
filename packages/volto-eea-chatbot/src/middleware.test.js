@@ -1,5 +1,9 @@
 // Mock superagent
 import middleware, { isPathAllowed, ALLOWED_PROXY_PATHS } from './middleware';
+import {
+  buildSeedQuestionsCacheKey,
+  resetSeedQuestionsCache,
+} from './seedQuestionsCache';
 
 vi.mock('superagent', () => ({
   post: vi.fn().mockReturnValue({
@@ -52,6 +56,7 @@ describe('src/middleware', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers();
+    resetSeedQuestionsCache();
     process.env = { ...originalEnv };
     nodeFetch = (await import('node-fetch')).default;
     nodeFetch.mockReset();
@@ -1065,6 +1070,7 @@ describe('POST /_rq/questions', () => {
   const originalEnv = process.env;
 
   beforeEach(async () => {
+    resetSeedQuestionsCache();
     process.env = { ...originalEnv };
     process.env.ONYX_API_KEY = 'test-api-key'; //betterleaks:allow
     process.env.ONYX_URL = 'http://localhost:3000';
@@ -1385,6 +1391,990 @@ describe('POST /_rq/questions', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.send).toHaveBeenCalledWith({
       questions: [],
+    });
+  });
+
+  describe('server-side seed questions cache', () => {
+    const mockSuccessfulGeneration = (questions) => {
+      nodeFetch.mockImplementation((url) => {
+        if (url.includes('/api/persona/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ id: 42 }),
+          });
+        }
+        if (url.includes('/api/chat/create-chat-session')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ chat_session_id: 'session-cached' }),
+          });
+        }
+        if (url.includes('/api/chat/send-chat-message')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () => Promise.resolve(questions.join('\n')),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+    };
+
+    const makeRes = () => ({
+      send: vi.fn(),
+      set: vi.fn(),
+      status: vi.fn().mockReturnThis(),
+    });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+      delete process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES;
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('returns cached seed questions on a second request without any fetch', async () => {
+      mockSuccessfulGeneration(['1. First question?', '2. Second question?']);
+
+      const req1 = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42, topics: ['Climate'], count: 2 },
+        query: {},
+      };
+      const res1 = makeRes();
+      await middleware(req1, res1, next);
+
+      expect(res1.status).toHaveBeenCalledWith(200);
+      expect(res1.set).toHaveBeenCalledWith('Content-Type', 'application/json');
+      expect(res1.send).toHaveBeenCalledWith({
+        questions: ['First question?', 'Second question?'],
+      });
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+      nodeFetch.mockClear();
+
+      const req2 = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42, topics: ['Climate'], count: 2 },
+        query: {},
+      };
+      const res2 = makeRes();
+      await middleware(req2, res2, next);
+
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res2.status).toHaveBeenCalledWith(200);
+      expect(res2.set).toHaveBeenCalledWith('Content-Type', 'application/json');
+      expect(res2.send).toHaveBeenCalledWith({
+        questions: ['First question?', 'Second question?'],
+      });
+    });
+
+    it('runs configuration checks before checking the cache', async () => {
+      mockSuccessfulGeneration(['1. Cached question?']);
+
+      const req1 = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+      await middleware(req1, makeRes(), next);
+      nodeFetch.mockClear();
+
+      delete process.env.ONYX_API_KEY;
+      const resNoKey = makeRes();
+      await middleware(req1, resNoKey, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(resNoKey.status).toHaveBeenCalledWith(200);
+      expect(resNoKey.send).toHaveBeenCalledWith({ questions: [] });
+
+      process.env.ONYX_API_KEY = 'test-api-key'; //betterleaks:allow
+      delete process.env.ONYX_URL;
+      const resNoUrl = makeRes();
+      await middleware(req1, resNoUrl, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(resNoUrl.status).toHaveBeenCalledWith(200);
+      expect(resNoUrl.send).toHaveBeenCalledWith({ questions: [] });
+    });
+
+    it('expires cached entries at 60 minutes from generation and not before, without extending on hit', async () => {
+      mockSuccessfulGeneration(['1. Initial question?']);
+
+      const req = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+      await middleware(req, makeRes(), next);
+      nodeFetch.mockClear();
+
+      // Hit at 30 minutes should not extend expiry
+      vi.advanceTimersByTime(30 * 60 * 1000);
+      const resAt30 = makeRes();
+      await middleware(req, resAt30, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(resAt30.send).toHaveBeenCalledWith({
+        questions: ['Initial question?'],
+      });
+
+      // Still valid 1ms before 60 minutes from generation
+      vi.advanceTimersByTime(30 * 60 * 1000 - 1);
+      const resBefore60 = makeRes();
+      await middleware(req, resBefore60, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(resBefore60.send).toHaveBeenCalledWith({
+        questions: ['Initial question?'],
+      });
+
+      // At exactly 60 minutes from generation, entry expires and refetches
+      mockSuccessfulGeneration(['1. Refreshed question?']);
+      vi.advanceTimersByTime(1);
+      const resAt60 = makeRes();
+      await middleware(req, resAt60, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(resAt60.send).toHaveBeenCalledWith({
+        questions: ['Refreshed question?'],
+      });
+    });
+
+    it('removes an expired entry when it is met even if regeneration fails', async () => {
+      mockSuccessfulGeneration(['1. Original question?']);
+      const req = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+      await middleware(req, makeRes(), next);
+      nodeFetch.mockClear();
+
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      nodeFetch.mockResolvedValue({ ok: false, status: 500 });
+      const resExpired = makeRes();
+      await middleware(req, resExpired, next);
+      expect(nodeFetch).toHaveBeenCalled();
+      expect(resExpired.send).toHaveBeenCalledWith({ questions: [] });
+
+      // Even if TTL is later lengthened, the removed entry is gone
+      process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '120';
+      nodeFetch.mockClear();
+      mockSuccessfulGeneration(['1. Fresh after removal?']);
+      const resAfter = makeRes();
+      await middleware(req, resAfter, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(resAfter.send).toHaveBeenCalledWith({
+        questions: ['Fresh after removal?'],
+      });
+    });
+
+    it('uses ONYX_SEED_QUESTIONS_CACHE_MINUTES read on each request', async () => {
+      process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '15';
+      mockSuccessfulGeneration(['1. Fifteen min question?']);
+      const req = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+
+      await middleware(req, makeRes(), next);
+      nodeFetch.mockClear();
+
+      vi.advanceTimersByTime(15 * 60 * 1000 - 1);
+      const resBefore = makeRes();
+      await middleware(req, resBefore, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(resBefore.send).toHaveBeenCalledWith({
+        questions: ['Fifteen min question?'],
+      });
+
+      mockSuccessfulGeneration(['1. Regenerated at 15m?']);
+      vi.advanceTimersByTime(1);
+      const resAt15 = makeRes();
+      await middleware(req, resAt15, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(resAt15.send).toHaveBeenCalledWith({
+        questions: ['Regenerated at 15m?'],
+      });
+    });
+
+    it('disables cache reads and writes when ONYX_SEED_QUESTIONS_CACHE_MINUTES is 0', async () => {
+      const req = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+
+      // With cache off, first request does not populate cache
+      process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '0';
+      mockSuccessfulGeneration(['1. Uncached question?']);
+      await middleware(req, makeRes(), next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      nodeFetch.mockClear();
+
+      // Turning cache back on still misses because the 0-TTL request did not write
+      delete process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES;
+      mockSuccessfulGeneration(['1. Stored question?']);
+      await middleware(req, makeRes(), next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      nodeFetch.mockClear();
+
+      // Turning cache off skips reading the stored entry AND does not overwrite it
+      process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '0';
+      mockSuccessfulGeneration(['1. Bypassed question?']);
+      const resOff = makeRes();
+      await middleware(req, resOff, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(resOff.send).toHaveBeenCalledWith({
+        questions: ['Bypassed question?'],
+      });
+      nodeFetch.mockClear();
+
+      // Turning cache back on still serves the previously stored entry untouched
+      delete process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES;
+      const resBack = makeRes();
+      await middleware(req, resBack, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(resBack.send).toHaveBeenCalledWith({
+        questions: ['Stored question?'],
+      });
+    });
+
+    it.each(['', '   ', '-5', '-0', 'abc', 'Infinity', '10min'])(
+      'falls back to 60 minutes for invalid ONYX_SEED_QUESTIONS_CACHE_MINUTES=%j',
+      async (envValue) => {
+        process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = envValue;
+        mockSuccessfulGeneration(['1. Fallback TTL question?']);
+        const req = {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 42 },
+          query: {},
+        };
+
+        await middleware(req, makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000 - 1);
+        const resBefore60 = makeRes();
+        await middleware(req, resBefore60, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resBefore60.send).toHaveBeenCalledWith({
+          questions: ['Fallback TTL question?'],
+        });
+
+        vi.advanceTimersByTime(1);
+        mockSuccessfulGeneration(['1. After 60m?']);
+        const resAt60 = makeRes();
+        await middleware(req, resAt60, next);
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(resAt60.send).toHaveBeenCalledWith({
+          questions: ['After 60m?'],
+        });
+      },
+    );
+
+    it('does not share cached sets when assistant, persona name, persona description, topics, or count differ', async () => {
+      const baseBody = {
+        assistantId: 42,
+        persona: { name: 'Climate', description: 'Climate reports' },
+        topics: ['Emissions', 'Water'],
+        count: 4,
+      };
+      const variants = [
+        { ...baseBody, assistantId: 43 },
+        {
+          ...baseBody,
+          persona: { name: 'Biodiversity', description: 'Climate reports' },
+        },
+        {
+          ...baseBody,
+          persona: { name: 'Climate', description: 'Air quality reports' },
+        },
+        { ...baseBody, topics: ['Emissions', 'Air'] },
+        { ...baseBody, topics: ['Water', 'Emissions'] },
+        { ...baseBody, count: 6 },
+      ];
+
+      mockSuccessfulGeneration(['1. Base question?']);
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: baseBody,
+          query: {},
+        },
+        makeRes(),
+        next,
+      );
+      nodeFetch.mockClear();
+
+      for (const [index, body] of variants.entries()) {
+        mockSuccessfulGeneration([`1. Variant ${index}?`]);
+        const variantRes = makeRes();
+        await middleware(
+          {
+            url: '/_rq/questions',
+            method: 'POST',
+            headers: {},
+            body,
+            query: {},
+          },
+          variantRes,
+          next,
+        );
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(variantRes.send).toHaveBeenCalledWith({
+          questions: [`Variant ${index}?`],
+        });
+        nodeFetch.mockClear();
+      }
+    });
+
+    it('shares cached sets when requests normalize to the same prompt inputs', async () => {
+      process.env.ONYX_SEED_QUESTIONS_ASSISTANT_ID = '42';
+      mockSuccessfulGeneration(['1. Shared question?']);
+
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: {
+            assistantId: 42,
+            persona: { name: 'EEA', description: 'Environment' },
+            topics: ['Climate', 'Water'],
+            count: 4,
+          },
+          query: {},
+        },
+        makeRes(),
+        next,
+      );
+      nodeFetch.mockClear();
+
+      const equivalentRequests = [
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: {
+            persona: { name: 'EEA', description: 'Environment' },
+            topics: 'Climate\nWater',
+          },
+          query: {},
+        },
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: {
+            assistantId: '42',
+            persona: { name: 'EEA', description: 'Environment' },
+            topics: [{ topic: ' Climate ' }, { name: 'Water' }, ''],
+            count: '4',
+          },
+          query: {},
+        },
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: {
+            assistantId: ' 42 ',
+            persona: { name: 'EEA', description: 'Environment' },
+            topics: ['Climate', 'Water'],
+            count: -1,
+          },
+          query: {},
+        },
+        {
+          url: '/_rq/questions?assistantId=42&topics=Climate,Water&count=0&personaName=EEA&personaDescription=Environment',
+          method: 'GET',
+          headers: {},
+          body: {},
+          query: {},
+        },
+      ];
+
+      for (const equivalentReq of equivalentRequests) {
+        const resEq = makeRes();
+        await middleware(equivalentReq, resEq, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resEq.send).toHaveBeenCalledWith({
+          questions: ['Shared question?'],
+        });
+      }
+    });
+
+    it('hashes cache keys as SHA-256 hex without exposing raw inputs', () => {
+      const key = buildSeedQuestionsCacheKey({
+        assistantId: 42,
+        persona: { name: 'SensitivePersona', description: 'PrivateDesc' },
+        topics: ['SecretTopic'],
+        count: 4,
+      });
+
+      expect(key).toMatch(/^[0-9a-f]{64}$/);
+      expect(key).not.toContain('SensitivePersona');
+      expect(key).not.toContain('PrivateDesc');
+      expect(key).not.toContain('SecretTopic');
+    });
+
+    it.each([
+      {
+        label: 'body.query only',
+        req: {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 42, query: 'What is climate change?' },
+          query: {},
+        },
+      },
+      {
+        label: 'body.answer only',
+        req: {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 42, answer: 'Long-term temperature shifts.' },
+          query: {},
+        },
+      },
+      {
+        label: 'body.query and body.answer',
+        req: {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: {
+            assistantId: 42,
+            query: 'What is climate change?',
+            answer: 'Long-term temperature shifts.',
+          },
+          query: {},
+        },
+      },
+      {
+        label: 'query string query param',
+        req: {
+          url: '/_rq/questions?assistantId=42&query=air+quality',
+          method: 'GET',
+          headers: {},
+          body: {},
+          query: {},
+        },
+      },
+      {
+        label: 'query string answer param',
+        req: {
+          url: '/_rq/questions?assistantId=42&answer=improving',
+          method: 'GET',
+          headers: {},
+          body: {},
+          query: {},
+        },
+      },
+    ])(
+      'never reads or writes the cache when the request has $label',
+      async ({ req: bypassReq }) => {
+        // First request with query/answer must not write to the seed cache
+        mockSuccessfulGeneration(['1. Follow-up question?']);
+        const resFirst = makeRes();
+        await middleware(bypassReq, resFirst, next);
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(resFirst.send).toHaveBeenCalledWith({
+          questions: ['Follow-up question?'],
+        });
+        nodeFetch.mockClear();
+
+        // Populate seed cache for the same assistantId without query/answer
+        mockSuccessfulGeneration(['1. Seed question?']);
+        const seedReq = {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 42 },
+          query: {},
+        };
+        const resSeed = makeRes();
+        await middleware(seedReq, resSeed, next);
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(resSeed.send).toHaveBeenCalledWith({
+          questions: ['Seed question?'],
+        });
+        nodeFetch.mockClear();
+
+        // Request with query/answer must not read the seed cache and must not overwrite it
+        mockSuccessfulGeneration(['1. Fresh follow-up?']);
+        const resBypass = makeRes();
+        await middleware(bypassReq, resBypass, next);
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(resBypass.send).toHaveBeenCalledWith({
+          questions: ['Fresh follow-up?'],
+        });
+        nodeFetch.mockClear();
+
+        // Seed cache still returns the original seed questions
+        const resSeedHit = makeRes();
+        await middleware(seedReq, resSeedHit, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resSeedHit.send).toHaveBeenCalledWith({
+          questions: ['Seed question?'],
+        });
+      },
+    );
+
+    it('never stores upstream failures, thrown errors, or empty results', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const seedReq = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+
+      // Persona check failure (404)
+      nodeFetch.mockResolvedValueOnce({ ok: false, status: 404 });
+      const res404 = makeRes();
+      await middleware(seedReq, res404, next);
+      expect(res404.send).toHaveBeenCalledWith({ questions: [] });
+
+      // Network throw
+      nodeFetch.mockRejectedValueOnce(new Error('network down'));
+      const resThrow = makeRes();
+      await middleware(seedReq, resThrow, next);
+      expect(resThrow.send).toHaveBeenCalledWith({ questions: [] });
+
+      // Empty result from Onyx
+      mockSuccessfulGeneration([]);
+      const resEmpty = makeRes();
+      await middleware(seedReq, resEmpty, next);
+      expect(resEmpty.send).toHaveBeenCalledWith({ questions: [] });
+      nodeFetch.mockClear();
+
+      // Next request must still fetch and then cache the real questions
+      mockSuccessfulGeneration(['1. Recovered question?']);
+      const resRecovered = makeRes();
+      await middleware(seedReq, resRecovered, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(resRecovered.send).toHaveBeenCalledWith({
+        questions: ['Recovered question?'],
+      });
+      consoleSpy.mockRestore();
+    });
+
+    it('caches direct JSON array responses through the same store path', async () => {
+      nodeFetch.mockImplementation((url) => {
+        if (url.includes('/api/persona/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ id: 42 }),
+          });
+        }
+        if (url.includes('/api/chat/create-chat-session')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ chat_session_id: 's-json' }),
+          });
+        }
+        if (url.includes('/api/chat/send-chat-message')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () =>
+              Promise.resolve(JSON.stringify(['JSON Q1?', 'JSON Q2?'])),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+
+      const req = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+      const res1 = makeRes();
+      await middleware(req, res1, next);
+      expect(res1.send).toHaveBeenCalledWith({
+        questions: ['JSON Q1?', 'JSON Q2?'],
+      });
+      nodeFetch.mockClear();
+
+      const res2 = makeRes();
+      await middleware(req, res2, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res2.send).toHaveBeenCalledWith({
+        questions: ['JSON Q1?', 'JSON Q2?'],
+      });
+    });
+
+    it('evicts the oldest generated entry on the 201st set even if the oldest was recently hit', async () => {
+      for (let i = 1; i <= 200; i += 1) {
+        mockSuccessfulGeneration([`1. Question ${i}?`]);
+        await middleware(
+          {
+            url: '/_rq/questions',
+            method: 'POST',
+            headers: {},
+            body: { assistantId: i },
+            query: {},
+          },
+          makeRes(),
+          next,
+        );
+        vi.advanceTimersByTime(1000);
+      }
+
+      // Hit entry 1 right before the 201st insert; hit must not make it newer
+      nodeFetch.mockClear();
+      const hitOldestRes = makeRes();
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 1 },
+          query: {},
+        },
+        hitOldestRes,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(hitOldestRes.send).toHaveBeenCalledWith({
+        questions: ['Question 1?'],
+      });
+
+      // Insert 201st entry -> evicts entry 1
+      mockSuccessfulGeneration(['1. Question 201?']);
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 201 },
+          query: {},
+        },
+        makeRes(),
+        next,
+      );
+      nodeFetch.mockClear();
+
+      // Entry 2 and 201 are still cached
+      const res2 = makeRes();
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 2 },
+          query: {},
+        },
+        res2,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res2.send).toHaveBeenCalledWith({ questions: ['Question 2?'] });
+
+      const res201 = makeRes();
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 201 },
+          query: {},
+        },
+        res201,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res201.send).toHaveBeenCalledWith({
+        questions: ['Question 201?'],
+      });
+
+      // Entry 1 was evicted, so it must refetch
+      mockSuccessfulGeneration(['1. Question 1 regenerated?']);
+      const res1 = makeRes();
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 1 },
+          query: {},
+        },
+        res1,
+        next,
+      );
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(res1.send).toHaveBeenCalledWith({
+        questions: ['Question 1 regenerated?'],
+      });
+    });
+
+    it('removes expired entries before evicting live ones when the cache is full', async () => {
+      // Entries 1..5 generated at t = 0
+      for (let i = 1; i <= 5; i += 1) {
+        mockSuccessfulGeneration([`1. Old expired ${i}?`]);
+        await middleware(
+          {
+            url: '/_rq/questions',
+            method: 'POST',
+            headers: {},
+            body: { assistantId: i },
+            query: {},
+          },
+          makeRes(),
+          next,
+        );
+      }
+
+      // Advance 30 minutes, then fill entries 6..200
+      vi.advanceTimersByTime(30 * 60 * 1000);
+      for (let i = 6; i <= 200; i += 1) {
+        mockSuccessfulGeneration([`1. Live ${i}?`]);
+        await middleware(
+          {
+            url: '/_rq/questions',
+            method: 'POST',
+            headers: {},
+            body: { assistantId: i },
+            query: {},
+          },
+          makeRes(),
+          next,
+        );
+      }
+
+      // Advance another 30 minutes: entries 1..5 are expired (age 60m), 6..200 are live (age 30m)
+      vi.advanceTimersByTime(30 * 60 * 1000);
+      mockSuccessfulGeneration(['1. Entry 201?']);
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 201 },
+          query: {},
+        },
+        makeRes(),
+        next,
+      );
+      nodeFetch.mockClear();
+
+      // Even if TTL is lengthened, entry 5 was already pruned when 201 did not fit
+      process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '120';
+      mockSuccessfulGeneration(['1. Entry 5 regenerated?']);
+      const res5 = makeRes();
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 5 },
+          query: {},
+        },
+        res5,
+        next,
+      );
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(res5.send).toHaveBeenCalledWith({
+        questions: ['Entry 5 regenerated?'],
+      });
+      nodeFetch.mockClear();
+
+      // Entry 6 (oldest live entry) remained cached
+      const res6 = makeRes();
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 6 },
+          query: {},
+        },
+        res6,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res6.send).toHaveBeenCalledWith({ questions: ['Live 6?'] });
+    });
+
+    it('returns an oversized set (> 10 KB UTF-8 JSON) to the visitor without storing it', async () => {
+      // 'é' is 2 bytes in UTF-8; 5200 chars = 10400 bytes > 10240 bytes even though length < 10240
+      const oversizedQuestion = `${'é'.repeat(5200)}?`;
+      mockSuccessfulGeneration([oversizedQuestion]);
+
+      const req = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+      const res1 = makeRes();
+      await middleware(req, res1, next);
+      expect(res1.status).toHaveBeenCalledWith(200);
+      expect(res1.send).toHaveBeenCalledWith({
+        questions: [oversizedQuestion],
+      });
+      nodeFetch.mockClear();
+
+      // Next request must fetch again because the oversized set was not stored
+      mockSuccessfulGeneration(['1. Small question?']);
+      const res2 = makeRes();
+      await middleware(req, res2, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(res2.send).toHaveBeenCalledWith({
+        questions: ['Small question?'],
+      });
+    });
+
+    it('isolates stored questions so mutating a response does not change the cached set', async () => {
+      mockSuccessfulGeneration(['1. Immutable A?', '2. Immutable B?']);
+      const req = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42 },
+        query: {},
+      };
+
+      const res1 = makeRes();
+      await middleware(req, res1, next);
+      const firstPayload = res1.send.mock.calls[0][0];
+      firstPayload.questions.push('Tampered on miss?');
+      firstPayload.questions[0] = 'Changed on miss?';
+      nodeFetch.mockClear();
+
+      const res2 = makeRes();
+      await middleware(req, res2, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      const secondPayload = res2.send.mock.calls[0][0];
+      expect(secondPayload).toEqual({
+        questions: ['Immutable A?', 'Immutable B?'],
+      });
+
+      secondPayload.questions.push('Tampered on hit?');
+      secondPayload.questions[1] = 'Changed on hit?';
+
+      const res3 = makeRes();
+      await middleware(req, res3, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res3.send).toHaveBeenCalledWith({
+        questions: ['Immutable A?', 'Immutable B?'],
+      });
+    });
+
+    it('resolves with an empty list and stores nothing when the persona name cannot be converted to a string', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const badReq = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 1, persona: { name: { toString: 1 } } },
+        query: {},
+      };
+      const badRes = makeRes();
+
+      await expect(middleware(badReq, badRes, next)).resolves.toBeUndefined();
+
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(badRes.status).toHaveBeenCalledWith(200);
+      expect(badRes.set).toHaveBeenCalledWith(
+        'Content-Type',
+        'application/json',
+      );
+      expect(badRes.send).toHaveBeenCalledTimes(1);
+      expect(badRes.send).toHaveBeenCalledWith({ questions: [] });
+
+      // Nothing was stored, so a valid request still fetches and caches.
+      mockSuccessfulGeneration(['1. Is air clean?']);
+      const validReq = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 1, persona: { name: 'Advisor' } },
+        query: {},
+      };
+      const validRes = makeRes();
+      await middleware(validReq, validRes, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(validRes.send).toHaveBeenCalledWith({
+        questions: ['Is air clean?'],
+      });
+      consoleSpy.mockRestore();
+    });
+
+    it('resolves with an empty list and stores nothing when query topics is an array', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const badReq = {
+        url: '/_rq/questions?assistantId=42&topics[]=a',
+        method: 'GET',
+        headers: {},
+        body: {},
+        query: { topics: ['a'] },
+      };
+      const badRes = makeRes();
+
+      await expect(middleware(badReq, badRes, next)).resolves.toBeUndefined();
+
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(badRes.status).toHaveBeenCalledWith(200);
+      expect(badRes.set).toHaveBeenCalledWith(
+        'Content-Type',
+        'application/json',
+      );
+      expect(badRes.send).toHaveBeenCalledTimes(1);
+      expect(badRes.send).toHaveBeenCalledWith({ questions: [] });
+
+      // Nothing was stored, so a valid request still fetches and caches.
+      mockSuccessfulGeneration(['1. Valid topic question?']);
+      const validReq = {
+        url: '/_rq/questions',
+        method: 'POST',
+        headers: {},
+        body: { assistantId: 42, topics: ['a'] },
+        query: {},
+      };
+      const validRes = makeRes();
+      await middleware(validReq, validRes, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(validRes.send).toHaveBeenCalledWith({
+        questions: ['Valid topic question?'],
+      });
+      consoleSpy.mockRestore();
     });
   });
 });

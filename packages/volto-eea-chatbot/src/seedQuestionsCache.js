@@ -9,6 +9,7 @@ export const MAX_SEED_QUESTIONS_CACHE_ENTRIES = 200;
 export const MAX_SEED_QUESTIONS_CACHE_ENTRY_BYTES = 10 * 1024;
 
 const cache = new Map();
+const runningGenerations = new Map();
 
 export function getSeedQuestionsCacheTtlMs(
   raw = process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES,
@@ -126,6 +127,21 @@ export function setSeedQuestionsCache(
   return true;
 }
 
+export function getRunningSeedQuestionsGeneration(key) {
+  return runningGenerations.get(key) || null;
+}
+
+export function setRunningSeedQuestionsGeneration(key, promise) {
+  runningGenerations.set(key, promise);
+}
+
+export function deleteRunningSeedQuestionsGeneration(key, promise) {
+  if (runningGenerations.get(key) === promise) {
+    runningGenerations.delete(key);
+  }
+}
+
 export function resetSeedQuestionsCache() {
   cache.clear();
+  runningGenerations.clear();
 }

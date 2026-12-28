@@ -1304,6 +1304,28 @@ describe('POST /_rq/questions', () => {
     expect(nodeFetch).not.toHaveBeenCalled();
   });
 
+  it('returns empty questions when assistantId cannot be converted to a string', async () => {
+    req.body = { assistantId: { toString: 1 } };
+
+    await expect(middleware(req, res, next)).resolves.toBeUndefined();
+
+    expect(nodeFetch).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.set).toHaveBeenCalledWith('Content-Type', 'application/json');
+    expect(res.send).toHaveBeenCalledWith({ questions: [] });
+  });
+
+  it('accepts only string or number assistantId values', async () => {
+    req.body = { assistantId: { toString: () => '42' } };
+
+    await expect(middleware(req, res, next)).resolves.toBeUndefined();
+
+    expect(nodeFetch).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.set).toHaveBeenCalledWith('Content-Type', 'application/json');
+    expect(res.send).toHaveBeenCalledWith({ questions: [] });
+  });
+
   it('handles GET /_rq/questions with query parameters', async () => {
     req.method = 'GET';
     req.url = '/_rq/questions?assistantId=12&topics=Climate,Freshwater&count=2';
@@ -1427,6 +1449,77 @@ describe('POST /_rq/questions', () => {
       set: vi.fn(),
       status: vi.fn().mockReturnThis(),
     });
+
+    const makeQuestionReq = (body = { assistantId: 42 }) => ({
+      url: '/_rq/questions',
+      method: 'POST',
+      headers: {},
+      body,
+      query: {},
+    });
+
+    const createDeferredFetch = () => {
+      const sends = [];
+      const sendsById = new Map();
+
+      nodeFetch.mockImplementation((url, opts) => {
+        if (url.includes('/api/persona/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ id: 42 }),
+          });
+        }
+        if (url.includes('/api/chat/create-chat-session')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ chat_session_id: 'session-shared' }),
+          });
+        }
+        if (url.includes('/api/chat/send-chat-message')) {
+          const body = JSON.parse(opts.body);
+          let resolveSend;
+          const promise = new Promise((resolve) => {
+            resolveSend = resolve;
+          });
+          const deferred = {
+            assistantId: body.alternate_assistant_id,
+            opts,
+            resolve: resolveSend,
+          };
+          sends.push(deferred);
+          const assistantId = body.alternate_assistant_id;
+          if (!sendsById.has(assistantId)) sendsById.set(assistantId, []);
+          sendsById.get(assistantId).push(deferred);
+          return promise;
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+
+      const resolveDeferred = (deferred, questions) => {
+        deferred.resolve({
+          ok: true,
+          status: 200,
+          text: () => Promise.resolve(questions.join('\n')),
+        });
+      };
+
+      return {
+        sends,
+        sendsById,
+        resolveSend: (index, questions) =>
+          resolveDeferred(sends[index], questions),
+        resolveSendFor: (assistantId, questions) =>
+          resolveDeferred(sendsById.get(assistantId)[0], questions),
+      };
+    };
+
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    };
 
     beforeEach(() => {
       vi.useFakeTimers();
@@ -2375,6 +2468,364 @@ describe('POST /_rq/questions', () => {
         questions: ['Valid topic question?'],
       });
       consoleSpy.mockRestore();
+    });
+
+    it('shares one running generation across 20 simultaneous equal requests', async () => {
+      const { sends, resolveSend } = createDeferredFetch();
+      const body = { assistantId: 42, topics: ['Climate'], count: 2 };
+
+      const runs = Array.from({ length: 20 }, () => {
+        const res = makeRes();
+        const promise = middleware(makeQuestionReq(body), res, next);
+        return { res, promise };
+      });
+
+      await flushMicrotasks();
+
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(sends).toHaveLength(1);
+
+      resolveSend(0, ['Shared A?', 'Shared B?']);
+      await Promise.all(runs.map(({ promise }) => promise));
+
+      const payloads = runs.map(({ res }) => res.send.mock.calls[0][0]);
+      for (const { res } of runs) {
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.set).toHaveBeenCalledWith(
+          'Content-Type',
+          'application/json',
+        );
+      }
+      for (const payload of payloads) {
+        expect(payload).toEqual({ questions: ['Shared A?', 'Shared B?'] });
+      }
+      expect(new Set(payloads.map((payload) => payload.questions)).size).toBe(
+        20,
+      );
+    });
+
+    it('runs generations for different cache keys separately', async () => {
+      const { sendsById, resolveSendFor } = createDeferredFetch();
+
+      const res42 = makeRes();
+      const res43 = makeRes();
+      const promise42 = middleware(
+        makeQuestionReq({ assistantId: 42 }),
+        res42,
+        next,
+      );
+      const promise43 = middleware(
+        makeQuestionReq({ assistantId: 43 }),
+        res43,
+        next,
+      );
+
+      await flushMicrotasks();
+
+      expect(nodeFetch).toHaveBeenCalledTimes(6);
+      expect([...sendsById.keys()].sort()).toEqual([42, 43]);
+
+      resolveSendFor(42, ['Answer 42?']);
+      resolveSendFor(43, ['Answer 43?']);
+      await Promise.all([promise42, promise43]);
+
+      expect(res42.send).toHaveBeenCalledWith({ questions: ['Answer 42?'] });
+      expect(res43.send).toHaveBeenCalledWith({ questions: ['Answer 43?'] });
+    });
+
+    it.each([
+      {
+        label: 'upstream failure',
+        setup: () => {
+          nodeFetch.mockResolvedValue({ ok: false, status: 404 });
+        },
+        expectErrorLog: false,
+      },
+      {
+        label: 'empty result',
+        setup: () => mockSuccessfulGeneration([]),
+        expectErrorLog: false,
+      },
+      {
+        label: 'thrown error',
+        setup: () => nodeFetch.mockRejectedValue(new Error('network down')),
+        expectErrorLog: true,
+      },
+    ])(
+      'gives all waiters an empty list and logs once when a shared generation ends in $label, then retries on the next request',
+      async ({ setup, expectErrorLog }) => {
+        const consoleSpy = vi
+          .spyOn(console, 'error')
+          .mockImplementation(() => {});
+        setup();
+
+        const runs = Array.from({ length: 5 }, () => {
+          const res = makeRes();
+          const promise = middleware(makeQuestionReq(), res, next);
+          return { res, promise };
+        });
+
+        await Promise.all(runs.map(({ promise }) => promise));
+
+        for (const { res } of runs) {
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(res.set).toHaveBeenCalledWith(
+            'Content-Type',
+            'application/json',
+          );
+          expect(res.send).toHaveBeenCalledWith({ questions: [] });
+        }
+        expect(consoleSpy).toHaveBeenCalledTimes(expectErrorLog ? 1 : 0);
+        nodeFetch.mockClear();
+
+        mockSuccessfulGeneration(['1. Recovered question?']);
+        const recoveredRes = makeRes();
+        await middleware(makeQuestionReq(), recoveredRes, next);
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(recoveredRes.send).toHaveBeenCalledWith({
+          questions: ['Recovered question?'],
+        });
+        consoleSpy.mockRestore();
+      },
+    );
+
+    it('serves a request arriving after shared generation completed from the stored set', async () => {
+      const { resolveSend } = createDeferredFetch();
+      const req = makeQuestionReq({ assistantId: 42 });
+      const firstRes = makeRes();
+      const firstPromise = middleware(req, firstRes, next);
+
+      await flushMicrotasks();
+      resolveSend(0, ['Stored after completion?']);
+      await firstPromise;
+
+      expect(firstRes.send).toHaveBeenCalledWith({
+        questions: ['Stored after completion?'],
+      });
+      nodeFetch.mockClear();
+
+      const secondRes = makeRes();
+      await middleware(req, secondRes, next);
+
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(secondRes.send).toHaveBeenCalledWith({
+        questions: ['Stored after completion?'],
+      });
+    });
+
+    it('times out a shared generation at 60 s, aborts the running call, and ignores the late result', async () => {
+      const { sends, resolveSend } = createDeferredFetch();
+      const runs = Array.from({ length: 3 }, () => {
+        const res = makeRes();
+        const promise = middleware(makeQuestionReq(), res, next);
+        return { res, promise };
+      });
+
+      await flushMicrotasks();
+
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(sends).toHaveLength(1);
+      const fetchOpts = nodeFetch.mock.calls.map(([, opts]) => opts);
+      expect(
+        fetchOpts.every((opts) => opts?.signal instanceof AbortSignal),
+      ).toBe(true);
+      expect(fetchOpts.every((opts) => opts.signal.aborted === false)).toBe(
+        true,
+      );
+
+      vi.advanceTimersByTime(60 * 1000 - 1);
+      await flushMicrotasks();
+      for (const { res } of runs) {
+        expect(res.send).not.toHaveBeenCalled();
+      }
+      expect(fetchOpts.every((opts) => opts.signal.aborted === false)).toBe(
+        true,
+      );
+
+      vi.advanceTimersByTime(1);
+      await Promise.all(runs.map(({ promise }) => promise));
+
+      for (const { res } of runs) {
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.set).toHaveBeenCalledWith(
+          'Content-Type',
+          'application/json',
+        );
+        expect(res.send).toHaveBeenCalledTimes(1);
+        expect(res.send).toHaveBeenCalledWith({ questions: [] });
+      }
+      expect(fetchOpts.every((opts) => opts.signal.aborted === true)).toBe(
+        true,
+      );
+
+      resolveSend(0, ['Late question?']);
+      await flushMicrotasks();
+      for (const { res } of runs) {
+        expect(res.send).toHaveBeenCalledTimes(1);
+      }
+
+      nodeFetch.mockClear();
+      mockSuccessfulGeneration(['1. Fresh after timeout?']);
+      const freshRes = makeRes();
+      await middleware(makeQuestionReq(), freshRes, next);
+
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(freshRes.send).toHaveBeenCalledWith({
+        questions: ['Fresh after timeout?'],
+      });
+    });
+
+    it('starts a new generation for a request after a timeout while the old attempt is still pending', async () => {
+      const first = createDeferredFetch();
+      const firstRes = makeRes();
+      const firstPromise = middleware(makeQuestionReq(), firstRes, next);
+
+      await flushMicrotasks();
+      vi.advanceTimersByTime(60 * 1000);
+      await firstPromise;
+
+      expect(firstRes.send).toHaveBeenCalledWith({ questions: [] });
+
+      nodeFetch.mockClear();
+      const second = createDeferredFetch();
+      const secondRes = makeRes();
+      const secondPromise = middleware(makeQuestionReq(), secondRes, next);
+
+      await flushMicrotasks();
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(second.sends).toHaveLength(1);
+
+      second.resolveSend(0, ['Fresh after timeout?']);
+      await secondPromise;
+      expect(secondRes.send).toHaveBeenCalledWith({
+        questions: ['Fresh after timeout?'],
+      });
+
+      first.resolveSend(0, ['Late after timeout?']);
+      await flushMicrotasks();
+      expect(firstRes.send).toHaveBeenCalledTimes(1);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('clears the timeout once a shared generation completes', async () => {
+      const { sends, resolveSend } = createDeferredFetch();
+      const res = makeRes();
+      const promise = middleware(makeQuestionReq(), res, next);
+
+      await flushMicrotasks();
+      const signal = sends[0].opts.signal;
+      expect(signal instanceof AbortSignal).toBe(true);
+
+      resolveSend(0, ['Finished in time?']);
+      await promise;
+      expect(res.send).toHaveBeenCalledWith({
+        questions: ['Finished in time?'],
+      });
+
+      vi.advanceTimersByTime(60 * 1000);
+      expect(signal.aborted).toBe(false);
+    });
+
+    it.each([
+      {
+        label: 'body query',
+        makeReq: () =>
+          makeQuestionReq({ assistantId: 42, query: 'What is air quality?' }),
+      },
+      {
+        label: 'body answer',
+        makeReq: () =>
+          makeQuestionReq({
+            assistantId: 42,
+            answer: 'Air quality is improving.',
+          }),
+      },
+      {
+        label: 'query string query',
+        makeReq: () => ({
+          url: '/_rq/questions?assistantId=42&query=air+quality',
+          method: 'GET',
+          headers: {},
+          body: {},
+          query: {},
+        }),
+      },
+    ])(
+      'does not share generations between simultaneous requests with $label',
+      async ({ makeReq }) => {
+        const { sends, resolveSend } = createDeferredFetch();
+        const runs = Array.from({ length: 3 }, () => {
+          const res = makeRes();
+          const promise = middleware(makeReq(), res, next);
+          return { res, promise };
+        });
+
+        await flushMicrotasks();
+
+        expect(nodeFetch).toHaveBeenCalledTimes(9);
+        expect(sends).toHaveLength(3);
+
+        for (let index = 0; index < 3; index += 1) {
+          resolveSend(index, [`Generation ${index}?`]);
+        }
+        await Promise.all(runs.map(({ promise }) => promise));
+
+        expect(
+          runs.map(({ res }) => res.send.mock.calls[0][0].questions),
+        ).toEqual([['Generation 0?'], ['Generation 1?'], ['Generation 2?']]);
+      },
+    );
+
+    it('does not share generations when ONYX_SEED_QUESTIONS_CACHE_MINUTES is 0', async () => {
+      process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '0';
+      const { sends, resolveSend } = createDeferredFetch();
+      const runs = Array.from({ length: 3 }, () => {
+        const res = makeRes();
+        const promise = middleware(makeQuestionReq(), res, next);
+        return { res, promise };
+      });
+
+      await flushMicrotasks();
+
+      expect(nodeFetch).toHaveBeenCalledTimes(9);
+      expect(sends).toHaveLength(3);
+
+      for (let index = 0; index < 3; index += 1) {
+        resolveSend(index, [`Uncached ${index}?`]);
+      }
+      await Promise.all(runs.map(({ promise }) => promise));
+
+      expect(
+        runs.map(({ res }) => res.send.mock.calls[0][0].questions),
+      ).toEqual([['Uncached 0?'], ['Uncached 1?'], ['Uncached 2?']]);
+    });
+
+    it('does not let a follow-up request join a running seed generation', async () => {
+      const { sends, resolveSend } = createDeferredFetch();
+      const seedRes = makeRes();
+      const seedPromise = middleware(makeQuestionReq(), seedRes, next);
+      const followUpRes = makeRes();
+      const followUpPromise = middleware(
+        makeQuestionReq({ assistantId: 42, query: 'What is air quality?' }),
+        followUpRes,
+        next,
+      );
+
+      await flushMicrotasks();
+
+      expect(nodeFetch).toHaveBeenCalledTimes(6);
+      expect(sends).toHaveLength(2);
+
+      resolveSend(0, ['Seed answer?']);
+      resolveSend(1, ['Follow-up answer?']);
+      await Promise.all([seedPromise, followUpPromise]);
+
+      expect(seedRes.send).toHaveBeenCalledWith({
+        questions: ['Seed answer?'],
+      });
+      expect(followUpRes.send).toHaveBeenCalledWith({
+        questions: ['Follow-up answer?'],
+      });
     });
   });
 });

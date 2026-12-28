@@ -9,12 +9,16 @@ import {
 } from './ChatBlock/utils/seedQuestions';
 import {
   buildSeedQuestionsCacheKey,
+  deleteRunningSeedQuestionsGeneration,
+  getRunningSeedQuestionsGeneration,
   getSeedQuestionsCache,
   getSeedQuestionsCacheTtlMs,
+  setRunningSeedQuestionsGeneration,
   setSeedQuestionsCache,
 } from './seedQuestionsCache';
 
 const log = debug('volto-eea-chatbot');
+const SEED_QUESTIONS_GENERATION_TIMEOUT_MS = 60 * 1000;
 // import readline from 'readline';
 
 const MOCK_STREAM_DELAY = parseInt(process.env.MOCK_STREAM_DELAY || '0');
@@ -614,6 +618,7 @@ async function generateQuestions({
   topics,
   count,
   persona,
+  signal,
 }) {
   const checkRes = await fetch(`${onyxUrl}/api/persona/${numericAssistantId}`, {
     method: 'GET',
@@ -621,6 +626,7 @@ async function generateQuestions({
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
+    ...(signal ? { signal } : {}),
   });
 
   if (!checkRes.ok) {
@@ -640,6 +646,7 @@ async function generateQuestions({
       persona_id: numericAssistantId,
       description: query ? `Q: ${query}` : 'Seed questions',
     }),
+    ...(signal ? { signal } : {}),
   });
 
   if (!sessionRes.ok) {
@@ -677,6 +684,7 @@ async function generateQuestions({
       deep_research: false,
       stream: true,
     }),
+    ...(signal ? { signal } : {}),
   });
 
   if (sendRes.status === 404) {
@@ -704,6 +712,7 @@ async function generateQuestions({
         llm_override: null,
         use_agentic_search: false,
       }),
+      ...(signal ? { signal } : {}),
     });
   }
 
@@ -748,6 +757,52 @@ async function generateQuestions({
   return extractQuestions(textToParse, persona?.name);
 }
 
+function startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs }) {
+  const controller = new AbortController();
+  let sharedPromise;
+  let timeoutId = null;
+  let timedOut = false;
+
+  const runGeneration = async () => {
+    try {
+      const questions = await generateQuestions({
+        ...generationArgs,
+        signal: controller.signal,
+      });
+      if (timedOut) {
+        return [];
+      }
+      if (questions.length > 0) {
+        setSeedQuestionsCache(cacheKey, questions, ttlMs);
+      }
+      return questions;
+    } catch (error) {
+      if (timedOut) {
+        return [];
+      }
+      console.error('Error in handleQuestions:', error);
+      return [];
+    } finally {
+      clearTimeout(timeoutId);
+      deleteRunningSeedQuestionsGeneration(cacheKey, sharedPromise);
+    }
+  };
+
+  const timeoutPromise = new Promise((resolve) => {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      clearTimeout(timeoutId);
+      controller.abort();
+      deleteRunningSeedQuestionsGeneration(cacheKey, sharedPromise);
+      resolve([]);
+    }, SEED_QUESTIONS_GENERATION_TIMEOUT_MS);
+  });
+
+  sharedPromise = Promise.race([runGeneration(), timeoutPromise]);
+  setRunningSeedQuestionsGeneration(cacheKey, sharedPromise);
+  return sharedPromise;
+}
+
 async function handleQuestions(req, res) {
   const body = req.body || {};
   const queryParams = { ...(req.query || {}) };
@@ -768,7 +823,15 @@ async function handleQuestions(req, res) {
   const targetAssistantId =
     rawAssistantId || process.env.ONYX_SEED_QUESTIONS_ASSISTANT_ID;
 
-  if (!targetAssistantId || !/^\d+$/.test(String(targetAssistantId).trim())) {
+  const isStringOrNumber =
+    typeof targetAssistantId === 'string' ||
+    typeof targetAssistantId === 'number';
+
+  if (
+    !targetAssistantId ||
+    !isStringOrNumber ||
+    !/^\d+$/.test(String(targetAssistantId).trim())
+  ) {
     res.status(200);
     res.set('Content-Type', 'application/json');
     res.send({ questions: [] });
@@ -830,24 +893,42 @@ async function handleQuestions(req, res) {
       }
     }
 
-    const questions = await generateQuestions({
-      onyxUrl,
-      apiKey,
-      numericAssistantId,
-      query,
-      answer,
-      topics,
-      count,
-      persona,
-    });
-
-    if (cacheKey && questions.length > 0) {
-      setSeedQuestionsCache(cacheKey, questions, ttlMs);
+    let questions;
+    if (cacheKey) {
+      let sharedPromise = getRunningSeedQuestionsGeneration(cacheKey);
+      if (!sharedPromise) {
+        sharedPromise = startSharedQuestionsGeneration({
+          cacheKey,
+          ttlMs,
+          generationArgs: {
+            onyxUrl,
+            apiKey,
+            numericAssistantId,
+            query,
+            answer,
+            topics,
+            count,
+            persona,
+          },
+        });
+      }
+      questions = await sharedPromise;
+    } else {
+      questions = await generateQuestions({
+        onyxUrl,
+        apiKey,
+        numericAssistantId,
+        query,
+        answer,
+        topics,
+        count,
+        persona,
+      });
     }
 
     res.status(200);
     res.set('Content-Type', 'application/json');
-    res.send({ questions });
+    res.send({ questions: [...questions] });
   } catch (error) {
     console.error('Error in handleQuestions:', error);
     res.status(200);

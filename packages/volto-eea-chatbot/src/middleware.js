@@ -937,11 +937,8 @@ function startBackgroundRefresh({
   if (!shouldStartSeedQuestionsRefresh(cachedEntry, cacheKey)) {
     return;
   }
-  try {
-    startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs });
-  } catch (error) {
-    console.error('Error in handleQuestions:', error);
-  }
+  // Handles and logs its own failures
+  startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs });
 }
 
 async function handleQuestions(req, res) {

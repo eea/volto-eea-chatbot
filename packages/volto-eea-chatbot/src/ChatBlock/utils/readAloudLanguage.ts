@@ -58,14 +58,9 @@ export function getOrCreateLanguageDetector(
     return existing;
   }
 
-  let availabilityPromise: Promise<string>;
-  try {
-    availabilityPromise = Promise.resolve(api.availability());
-  } catch {
-    return Promise.resolve(null);
-  }
-
-  const promise = availabilityPromise
+  // Called inside the chain so that a synchronous throw is caught below too
+  const promise = Promise.resolve()
+    .then(() => api.availability())
     .then((status) => {
       if (status !== 'available' && status !== 'downloadable') {
         detectorCache.delete(api.create);

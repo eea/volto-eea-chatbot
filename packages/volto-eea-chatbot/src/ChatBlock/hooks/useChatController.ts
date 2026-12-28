@@ -111,7 +111,7 @@ export function useChatController({
   }, [persona?.tools, memoizedAllowedToolIds]);
 
   const searchTool = useMemo(
-    () => availableTools.find(isSearchTool),
+    () => availableTools.find((tool) => isSearchTool(tool)),
     [availableTools, isSearchTool],
   );
 

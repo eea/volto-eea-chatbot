@@ -1536,6 +1536,64 @@ describe('ChatWindow', () => {
     });
   });
 
+  it('neither refetches nor loses the shared session when onAdoptAssistant changes identity during loading', async () => {
+    let resolveSession;
+    const sessionPromise = new Promise((resolve) => {
+      resolveSession = resolve;
+    });
+    const loadChatSession = vi.fn();
+    const firstAdopt = vi.fn();
+    const secondAdopt = vi.fn();
+
+    useChatController.mockReturnValue({
+      ...emptyChatController(),
+      loadChatSession,
+    });
+    getSharedChatSession.mockClear();
+    getSharedChatSession.mockReturnValueOnce(sessionPromise);
+    deserializeChatSession.mockReturnValueOnce([
+      { messageId: 1, type: 'assistant', message: 'Shared answer' },
+    ]);
+
+    const { rerender } = render(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-unstable"
+        onAdoptAssistant={firstAdopt}
+      />,
+    );
+
+    expect(getSharedChatSession).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ChatWindowWrapped
+        persona={mockPersona}
+        initialChatSessionId="shared-uuid-unstable"
+        onAdoptAssistant={secondAdopt}
+      />,
+    );
+
+    expect(getSharedChatSession).toHaveBeenCalledTimes(1);
+
+    resolveSession({
+      chat_session_id: 'shared-uuid-unstable',
+      persona_id: 25,
+      messages: [{ message_id: 1, message: 'Shared answer' }],
+    });
+
+    await waitFor(() => {
+      expect(loadChatSession).toHaveBeenCalledWith('shared-uuid-unstable', [
+        { messageId: 1, type: 'assistant', message: 'Shared answer' },
+      ]);
+    });
+    expect(secondAdopt).toHaveBeenCalledWith(25);
+    expect(firstAdopt).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(/you are viewing a shared conversation/i),
+    ).toBeInTheDocument();
+    expect(getSharedChatSession).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the assistant selector once two assistants are available and hands the choice back', () => {
     const onSelectAssistant = vi.fn();
     useChatController.mockReturnValue({

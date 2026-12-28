@@ -1,7 +1,6 @@
 import React from 'react';
-import { render, screen, act, waitFor } from '@testing-library/react';
+import { render, screen, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import superagent from 'superagent';
 
 import ChatBlockView from '@eeacms/volto-eea-chatbot/ChatBlock/ChatBlockView';
 
@@ -47,7 +46,9 @@ vi.mock('@eeacms/volto-eea-chatbot/ChatBlock/chat', () => ({
       data-initial-chat-session-id={initialChatSessionId || ''}
       data-assistant-options={
         Array.isArray(assistantOptions)
-          ? assistantOptions.map((option) => `${option.id}:${option.name}`).join(',')
+          ? assistantOptions
+              .map((option) => `${option.id}:${option.name}`)
+              .join(',')
           : ''
       }
       data-active-assistant-id={activeAssistantId || ''}

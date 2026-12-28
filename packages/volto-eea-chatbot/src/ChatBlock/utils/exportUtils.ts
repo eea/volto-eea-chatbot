@@ -479,9 +479,9 @@ function cellTokensToParagraphs(tokens: any[], docxLib: any): any[] {
 
     let isBullet = false;
     const first = lineTokens[0];
-    if (first.type === 'text' && /^\s*[•\-\*]\s*/.test(first.text)) {
+    if (first.type === 'text' && /^\s*[•\-*]\s*/.test(first.text)) {
       isBullet = true;
-      first.text = first.text.replace(/^\s*[•\-\*]\s*/, '');
+      first.text = first.text.replace(/^\s*[•\-*]\s*/, '');
       if (!first.text) {
         lineTokens.shift();
       }
@@ -596,12 +596,16 @@ export function parseMarkdownToDocxParagraphs(
           rows.push(
             new TableRow({
               tableHeader: true,
-              children: token.header.map((headerCell: any) =>
-                new TableCell({
-                  shading: { fill: 'F1F5F9' },
-                  margins: { top: 120, bottom: 120, left: 140, right: 140 },
-                  children: cellTokensToParagraphs(headerCell.tokens, docxLib),
-                }),
+              children: token.header.map(
+                (headerCell: any) =>
+                  new TableCell({
+                    shading: { fill: 'F1F5F9' },
+                    margins: { top: 120, bottom: 120, left: 140, right: 140 },
+                    children: cellTokensToParagraphs(
+                      headerCell.tokens,
+                      docxLib,
+                    ),
+                  }),
               ),
             }),
           );
@@ -610,11 +614,12 @@ export function parseMarkdownToDocxParagraphs(
           token.rows.forEach((rowCells: any[]) => {
             rows.push(
               new TableRow({
-                children: rowCells.map((cell: any) =>
-                  new TableCell({
-                    margins: { top: 100, bottom: 100, left: 140, right: 140 },
-                    children: cellTokensToParagraphs(cell.tokens, docxLib),
-                  }),
+                children: rowCells.map(
+                  (cell: any) =>
+                    new TableCell({
+                      margins: { top: 100, bottom: 100, left: 140, right: 140 },
+                      children: cellTokensToParagraphs(cell.tokens, docxLib),
+                    }),
                 ),
               }),
             );

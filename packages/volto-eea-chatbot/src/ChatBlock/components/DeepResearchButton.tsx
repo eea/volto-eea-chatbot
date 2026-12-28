@@ -28,7 +28,9 @@ const DeepResearchButton: React.FC<DeepResearchButtonProps> = ({
   alwaysOn = false,
 }) => {
   const intl = useIntl();
-  const labelMessage = alwaysOn ? messages.deepResearchOn : messages.deepResearch;
+  const labelMessage = alwaysOn
+    ? messages.deepResearchOn
+    : messages.deepResearch;
   const labelText = intl.formatMessage(labelMessage);
 
   const isActive = enabled || alwaysOn;

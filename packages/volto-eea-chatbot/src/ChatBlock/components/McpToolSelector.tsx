@@ -112,8 +112,7 @@ export default function McpToolSelector({
                 tool.id === 1;
               const isChecked = isSearch || selectedToolIds.includes(tool.id);
               const isMcp =
-                tool.mcp_server_id !== null &&
-                tool.mcp_server_id !== undefined;
+                tool.mcp_server_id !== null && tool.mcp_server_id !== undefined;
 
               return (
                 <label

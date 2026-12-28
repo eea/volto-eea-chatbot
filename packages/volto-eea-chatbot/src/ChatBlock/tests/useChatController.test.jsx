@@ -1283,9 +1283,11 @@ describe('useChatController', () => {
     // The fork turn fails before yielding anything, so session B has no
     // assistant message of its own.
     rerender({ personaId: 7, persona: personaSeven });
-    mockSendMessage.mockImplementationOnce(async function* () {
-      throw new Error('stream failed');
-    });
+    mockSendMessage.mockImplementationOnce(() => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.reject(new Error('stream failed')),
+      }),
+    }));
     await act(async () => {
       await result.current.onSubmit({ message: 'Second question' });
     });

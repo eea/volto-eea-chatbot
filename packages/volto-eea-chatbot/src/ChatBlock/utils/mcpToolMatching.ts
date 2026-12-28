@@ -7,10 +7,34 @@ const TOOL_KEYWORD_ALIASES: Record<string, string[]> = {
   data: ['data', 'dataset', 'datasets', 'dataconnector', 'tabular', 'sql'],
   data_connector: ['data', 'dataset', 'datasets', 'dataconnector', 'tabular'],
   eea_data: ['data', 'dataset', 'datasets', 'eea data'],
-  python: ['python', 'code', 'script', 'programming', 'calculate', 'numpy', 'pandas'],
+  python: [
+    'python',
+    'code',
+    'script',
+    'programming',
+    'calculate',
+    'numpy',
+    'pandas',
+  ],
   code_interpreter: ['python', 'code', 'script', 'programming', 'calculate'],
-  image: ['image', 'images', 'picture', 'photo', 'illustration', 'draw', 'generate image'],
-  image_generation: ['image', 'images', 'picture', 'photo', 'illustration', 'draw', 'generate image'],
+  image: [
+    'image',
+    'images',
+    'picture',
+    'photo',
+    'illustration',
+    'draw',
+    'generate image',
+  ],
+  image_generation: [
+    'image',
+    'images',
+    'picture',
+    'photo',
+    'illustration',
+    'draw',
+    'generate image',
+  ],
   myopenbrain: ['myopenbrain', 'openbrain'],
   sql: ['sql', 'query', 'database', 'postgres'],
 };
@@ -41,7 +65,7 @@ export function getToolKeywords(tool: ToolSnapshot): string[] {
 
     // Split by underscores, hyphens, spaces
     clean
-      .split(/[\s_\-]+/)
+      .split(/[\s_-]+/)
       .filter((word) => word.length >= 3)
       .forEach((word) => keywords.add(word));
   };
@@ -122,10 +146,14 @@ export function findSuggestedMcpTool(
     for (const kw of keywords) {
       // Word boundary match: keyword must appear as a distinct word or token
       const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`(^|[\\s.,!?;:()"])${escaped}([\\s.,!?;:()"]|$)`, 'gi');
+      const regex = new RegExp(
+        `(^|[\\s.,!?;:()"])${escaped}([\\s.,!?;:()"]|$)`,
+        'gi',
+      );
 
       let execResult: RegExpExecArray | null;
-      let lastMatch: { index: number; text: string; length: number } | null = null;
+      let lastMatch: { index: number; text: string; length: number } | null =
+        null;
 
       while ((execResult = regex.exec(normalizedInput)) !== null) {
         const leadingDelimiter = execResult[1] || '';

@@ -400,6 +400,13 @@ function ChatWindow({
   const chatWindowRef = useRef(null);
   const chatWindowEndRef = useRef(null);
   const hasTrackedContinuationRef = useRef(false);
+  // Kept out of the load effect's deps: a new identity would cancel an
+  // in-flight shared conversation.
+  const onAdoptAssistantRef = useRef(onAdoptAssistant);
+
+  useEffect(() => {
+    onAdoptAssistantRef.current = onAdoptAssistant;
+  }, [onAdoptAssistant]);
 
   // Load shared session from URL parameter on mount
   useEffect(() => {
@@ -437,7 +444,7 @@ function ChatWindow({
           setSharedPartial(Boolean(detail?.partial));
           // The conversation belongs to whoever actually answered it, whatever
           // the URL asked for.
-          onAdoptAssistant?.(detail?.persona_id);
+          onAdoptAssistantRef.current?.(detail?.persona_id);
           setIsSharedView(true);
           setSharedSessionLoading(false);
         })
@@ -514,7 +521,9 @@ function ChatWindow({
     abortSpeechInput,
     clearChat,
     dismissSpeechError,
+    enableMatomoTracking,
     history,
+    persona?.name,
     resetSpeechDraft,
   ]);
 

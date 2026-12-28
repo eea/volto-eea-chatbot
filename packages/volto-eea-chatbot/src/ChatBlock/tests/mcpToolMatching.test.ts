@@ -46,8 +46,16 @@ describe('mcpToolMatching', () => {
   describe('isPrimarySearchTool', () => {
     it('identifies primary search tool by id, name, or in_code_tool_id', () => {
       expect(isPrimarySearchTool(mockTools[0])).toBe(true);
-      expect(isPrimarySearchTool({ id: 1, name: 'other', display_name: 'Other' })).toBe(true);
-      expect(isPrimarySearchTool({ id: 5, name: 'internal_search', display_name: 'Search' })).toBe(true);
+      expect(
+        isPrimarySearchTool({ id: 1, name: 'other', display_name: 'Other' }),
+      ).toBe(true);
+      expect(
+        isPrimarySearchTool({
+          id: 5,
+          name: 'internal_search',
+          display_name: 'Search',
+        }),
+      ).toBe(true);
       expect(isPrimarySearchTool(mockTools[1])).toBe(false);
     });
   });

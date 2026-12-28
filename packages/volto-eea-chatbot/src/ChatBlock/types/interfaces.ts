@@ -1,5 +1,4 @@
 import type { Packet, OnyxDocument } from './streamingModels';
-import { PacketType } from './streamingModels';
 
 export type FeedbackType = 'like' | 'dislike';
 

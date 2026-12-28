@@ -56,7 +56,7 @@ describe('ChatBlockSchema', () => {
     expect(schema.fieldsets[0].fields).toContain('showAssistantPrompts');
   });
 
-  it('excludes starter prompt fields when enableGeneratedSeedQuestions is true', () => {
+  it('keeps starter prompt fields visible when enableGeneratedSeedQuestions is true and enableStarterPrompts is true', () => {
     const schema = ChatBlockSchema({
       assistants: mockAssistants,
       data: {
@@ -64,17 +64,118 @@ describe('ChatBlockSchema', () => {
         enableStarterPrompts: true,
       },
     });
-    expect(schema.fieldsets[0].fields).toContain(
-      'enableGeneratedSeedQuestions',
+    const fields = schema.fieldsets[0].fields;
+    expect(fields).toContain('enableGeneratedSeedQuestions');
+    expect(fields).toContain('seedQuestionsTopics');
+    expect(fields).toContain('seedQuestionsCount');
+    expect(fields).toContain('seedQuestionsCacheMinutes');
+    expect(fields).toContain('enableStarterPrompts');
+    expect(fields).toContain('starterPrompts');
+    expect(fields).not.toContain('showAssistantPrompts');
+    expect(fields).toContain('starterPromptsHeading');
+    expect(fields).toContain('starterPromptsPosition');
+  });
+
+  it('explains that starter prompts are shown until generated questions exist when generation is on', () => {
+    const schema = ChatBlockSchema({
+      assistants: mockAssistants,
+      data: { enableGeneratedSeedQuestions: true },
+    });
+    const description = schema.properties.enableStarterPrompts.description;
+    expect(typeof description).toBe('string');
+    expect(description).toMatch(
+      /shown .*until generated questions are available/i,
     );
-    expect(schema.fieldsets[0].fields).toContain('seedQuestionsTopics');
-    expect(schema.fieldsets[0].fields).toContain('seedQuestionsCount');
-    expect(schema.fieldsets[0].fields).toContain('seedQuestionsCacheMinutes');
-    expect(schema.fieldsets[0].fields).not.toContain('enableStarterPrompts');
-    expect(schema.fieldsets[0].fields).not.toContain('starterPrompts');
-    expect(schema.fieldsets[0].fields).not.toContain('showAssistantPrompts');
-    expect(schema.fieldsets[0].fields).toContain('starterPromptsHeading');
-    expect(schema.fieldsets[0].fields).toContain('starterPromptsPosition');
+  });
+
+  it('keeps the enableStarterPrompts description unchanged when generation is off', () => {
+    const schema = ChatBlockSchema({
+      assistants: mockAssistants,
+      data: { enableGeneratedSeedQuestions: false },
+    });
+    expect(schema.properties.enableStarterPrompts.description).toBe(
+      'Define custom clickable messages to initiate a chat with the assistant.',
+    );
+  });
+
+  it('keeps enableStarterPrompts visible and hides starterPrompts when generation is on and starter prompts are off', () => {
+    const schema = ChatBlockSchema({
+      assistants: mockAssistants,
+      data: {
+        enableGeneratedSeedQuestions: true,
+        enableStarterPrompts: false,
+      },
+    });
+    const fields = schema.fieldsets[0].fields;
+    expect(fields).toContain('seedQuestionsTopics');
+    expect(fields).toContain('seedQuestionsCount');
+    expect(fields).toContain('seedQuestionsCacheMinutes');
+    expect(fields).toContain('enableStarterPrompts');
+    expect(fields).not.toContain('starterPrompts');
+    expect(fields).not.toContain('showAssistantPrompts');
+  });
+
+  it('places seed question fields directly after the generation switch when generation is on', () => {
+    const schema = ChatBlockSchema({
+      assistants: mockAssistants,
+      data: {
+        enableGeneratedSeedQuestions: true,
+        enableStarterPrompts: true,
+      },
+    });
+    const fields = schema.fieldsets[0].fields;
+    expect(fields.indexOf('seedQuestionsTopics')).toBe(
+      fields.indexOf('enableGeneratedSeedQuestions') + 1,
+    );
+    expect(fields.indexOf('seedQuestionsCount')).toBe(
+      fields.indexOf('seedQuestionsTopics') + 1,
+    );
+    expect(fields.indexOf('seedQuestionsCacheMinutes')).toBe(
+      fields.indexOf('seedQuestionsCount') + 1,
+    );
+    expect(fields.indexOf('enableStarterPrompts')).toBe(
+      fields.indexOf('seedQuestionsCacheMinutes') + 1,
+    );
+    expect(fields.indexOf('starterPrompts')).toBe(
+      fields.indexOf('enableStarterPrompts') + 1,
+    );
+  });
+
+  it('keeps the field order unchanged around starter prompts when generation is off', () => {
+    const schema = ChatBlockSchema({
+      assistants: mockAssistants,
+      data: {
+        enableGeneratedSeedQuestions: false,
+        enableStarterPrompts: true,
+      },
+    });
+    const fields = schema.fieldsets[0].fields;
+    const start = fields.indexOf('enableGeneratedSeedQuestions');
+    expect(fields.slice(start, start + 6)).toEqual([
+      'enableGeneratedSeedQuestions',
+      'enableStarterPrompts',
+      'starterPrompts',
+      'showAssistantPrompts',
+      'starterPromptsHeading',
+      'starterPromptsPosition',
+    ]);
+  });
+
+  it('keeps enableStarterPrompts and showAssistantPrompts visible with starter prompts off and generation off', () => {
+    const schema = ChatBlockSchema({
+      assistants: mockAssistants,
+      data: {
+        enableGeneratedSeedQuestions: false,
+        enableStarterPrompts: false,
+      },
+    });
+    const fields = schema.fieldsets[0].fields;
+    expect(fields).toContain('enableStarterPrompts');
+    expect(fields).not.toContain('starterPrompts');
+    expect(fields).toContain('showAssistantPrompts');
+    expect(fields).not.toContain('seedQuestionsTopics');
+    expect(fields).not.toContain('seedQuestionsCount');
+    expect(fields).not.toContain('seedQuestionsCacheMinutes');
   });
 
   it('excludes starterPrompts field when enableStarterPrompts is false', () => {

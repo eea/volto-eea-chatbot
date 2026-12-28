@@ -158,11 +158,12 @@ export function ChatBlockSchema({ assistants, data = {} }) {
                 'seedQuestionsCount',
                 'seedQuestionsCacheMinutes',
               ]
-            : [
-                'enableStarterPrompts',
-                ...(data.enableStarterPrompts ? ['starterPrompts'] : []),
-                'showAssistantPrompts',
-              ]),
+            : []),
+          'enableStarterPrompts',
+          ...(data.enableStarterPrompts ? ['starterPrompts'] : []),
+          ...(data.enableGeneratedSeedQuestions
+            ? []
+            : ['showAssistantPrompts']),
           'starterPromptsHeading',
           'starterPromptsPosition',
           'enableQgen',
@@ -476,8 +477,9 @@ range is from 0 to 100`,
         title: 'Enable custom starter prompts',
         type: 'boolean',
         default: false,
-        description:
-          'Define custom clickable messages to initiate a chat with the assistant.',
+        description: data.enableGeneratedSeedQuestions
+          ? 'Define custom clickable messages shown to visitors until generated questions are available.'
+          : 'Define custom clickable messages to initiate a chat with the assistant.',
       },
       starterPrompts: {
         title: 'Starter prompts',

@@ -1444,6 +1444,63 @@ describe('POST /_rq/questions', () => {
       });
     };
 
+    const mockGenerationCapturingPrompts = (questions) => {
+      const prompts = [];
+      nodeFetch.mockImplementation((url, opts) => {
+        if (url.includes('/api/persona/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ id: 42 }),
+          });
+        }
+        if (url.includes('/api/chat/create-chat-session')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ chat_session_id: 'session-cached' }),
+          });
+        }
+        if (url.includes('/api/chat/send-chat-message')) {
+          prompts.push(JSON.parse(opts.body).message);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () => Promise.resolve(questions.join('\n')),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+      return prompts;
+    };
+
+    const mockStreamGeneration = (streamText) => {
+      nodeFetch.mockImplementation((url) => {
+        if (url.includes('/api/persona/')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ id: 42 }),
+          });
+        }
+        if (url.includes('/api/chat/create-chat-session')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ chat_session_id: 'session-cached' }),
+          });
+        }
+        if (url.includes('/api/chat/send-chat-message')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () => Promise.resolve(streamText),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+    };
+
     const makeRes = () => ({
       send: vi.fn(),
       set: vi.fn(),
@@ -1600,7 +1657,7 @@ describe('POST /_rq/questions', () => {
       expect(resNoUrl.send).toHaveBeenCalledWith({ questions: [] });
     });
 
-    it('expires cached entries at 60 minutes from generation and not before, without extending on hit', async () => {
+    it('keeps serving the set at 60 minutes while refreshing it, without extending lifetime on hit', async () => {
       mockSuccessfulGeneration(['1. Initial question?']);
 
       const req = {
@@ -1622,7 +1679,7 @@ describe('POST /_rq/questions', () => {
         questions: ['Initial question?'],
       });
 
-      // Still valid 1ms before 60 minutes from generation
+      // Still fresh 1ms before 60 minutes from generation
       vi.advanceTimersByTime(30 * 60 * 1000 - 1);
       const resBefore60 = makeRes();
       await middleware(req, resBefore60, next);
@@ -1631,18 +1688,30 @@ describe('POST /_rq/questions', () => {
         questions: ['Initial question?'],
       });
 
-      // At exactly 60 minutes from generation, entry expires and refetches
+      // At exactly 60 minutes from generation, the old set is served at once
+      // and a background refresh starts.
       mockSuccessfulGeneration(['1. Refreshed question?']);
       vi.advanceTimersByTime(1);
+      nodeFetch.mockClear();
       const resAt60 = makeRes();
       await middleware(req, resAt60, next);
-      expect(nodeFetch).toHaveBeenCalledTimes(3);
       expect(resAt60.send).toHaveBeenCalledWith({
+        questions: ['Initial question?'],
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+      nodeFetch.mockClear();
+      const resRefreshed = makeRes();
+      await middleware(req, resRefreshed, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(resRefreshed.send).toHaveBeenCalledWith({
         questions: ['Refreshed question?'],
       });
     });
 
-    it('removes an expired entry when it is met even if regeneration fails', async () => {
+    it('removes an entry past the maximum age when it is met even if regeneration fails', async () => {
       mockSuccessfulGeneration(['1. Original question?']);
       const req = {
         url: '/_rq/questions',
@@ -1654,7 +1723,7 @@ describe('POST /_rq/questions', () => {
       await middleware(req, makeRes(), next);
       nodeFetch.mockClear();
 
-      vi.advanceTimersByTime(60 * 60 * 1000);
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
       nodeFetch.mockResolvedValue({ ok: false, status: 500 });
       const resExpired = makeRes();
       await middleware(req, resExpired, next);
@@ -1697,10 +1766,20 @@ describe('POST /_rq/questions', () => {
 
       mockSuccessfulGeneration(['1. Regenerated at 15m?']);
       vi.advanceTimersByTime(1);
+      nodeFetch.mockClear();
       const resAt15 = makeRes();
       await middleware(req, resAt15, next);
-      expect(nodeFetch).toHaveBeenCalledTimes(3);
       expect(resAt15.send).toHaveBeenCalledWith({
+        questions: ['Fifteen min question?'],
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      nodeFetch.mockClear();
+      const resAfter = makeRes();
+      await middleware(req, resAfter, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(resAfter.send).toHaveBeenCalledWith({
         questions: ['Regenerated at 15m?'],
       });
     });
@@ -1775,10 +1854,20 @@ describe('POST /_rq/questions', () => {
 
         vi.advanceTimersByTime(1);
         mockSuccessfulGeneration(['1. After 60m?']);
+        nodeFetch.mockClear();
         const resAt60 = makeRes();
         await middleware(req, resAt60, next);
-        expect(nodeFetch).toHaveBeenCalledTimes(3);
         expect(resAt60.send).toHaveBeenCalledWith({
+          questions: ['Fallback TTL question?'],
+        });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        nodeFetch.mockClear();
+        const resRefreshed = makeRes();
+        await middleware(req, resRefreshed, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resRefreshed.send).toHaveBeenCalledWith({
           questions: ['After 60m?'],
         });
       },
@@ -1916,6 +2005,192 @@ describe('POST /_rq/questions', () => {
           questions: ['Shared question?'],
         });
       }
+    });
+
+    it.each([
+      {
+        label: 'empty arrays',
+        persona: { name: [], description: [] },
+      },
+      {
+        label: 'an array name',
+        persona: { name: ['EEA'] },
+      },
+      {
+        label: 'blank strings',
+        persona: { name: '   ', description: '\t' },
+      },
+      {
+        label: 'a non-string description only',
+        persona: { description: ['Private description'] },
+      },
+    ])(
+      'treats persona with $label as absent for the key and the prompt',
+      async ({ persona }) => {
+        const prompts = mockGenerationCapturingPrompts([
+          '1. Generic persona question?',
+        ]);
+        const res = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42, persona }),
+          res,
+          next,
+        );
+
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).not.toContain('questions about');
+        expect(prompts[0]).not.toContain('reference ""');
+        expect(prompts[0]).not.toContain('EEA');
+        expect(prompts[0]).not.toContain('Private description');
+        expect(res.send).toHaveBeenCalledWith({
+          questions: ['Generic persona question?'],
+        });
+
+        nodeFetch.mockClear();
+        const noPersonaRes = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42 }),
+          noPersonaRes,
+          next,
+        );
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(noPersonaRes.send).toHaveBeenCalledWith({
+          questions: ['Generic persona question?'],
+        });
+      },
+    );
+
+    it('uses the normalized persona consistently for key, prompt and extraction', async () => {
+      const prompts = mockGenerationCapturingPrompts([
+        '1. According to EEA, is air clean?',
+      ]);
+      const res = makeRes();
+      await middleware(
+        makeQuestionReq({ assistantId: 42, persona: { name: ' EEA ' } }),
+        res,
+        next,
+      );
+
+      expect(prompts[0]).toContain('reference "EEA"');
+      expect(prompts[0]).not.toContain(' EEA ');
+      expect(res.send).toHaveBeenCalledWith({
+        questions: ['is air clean?'],
+      });
+
+      nodeFetch.mockClear();
+      const sameRes = makeRes();
+      await middleware(
+        makeQuestionReq({ assistantId: 42, persona: { name: 'EEA' } }),
+        sameRes,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(sameRes.send).toHaveBeenCalledWith({
+        questions: ['is air clean?'],
+      });
+    });
+
+    it('normalizes a stateful count once and uses that value for key and prompt', async () => {
+      let valueOfCalls = 0;
+      const statefulCount = {
+        valueOf: () => {
+          valueOfCalls += 1;
+          return valueOfCalls + 1;
+        },
+      };
+      const prompts = mockGenerationCapturingPrompts(['1. Counted question?']);
+      await middleware(
+        makeQuestionReq({ assistantId: 42, count: statefulCount }),
+        makeRes(),
+        next,
+      );
+
+      expect(valueOfCalls).toBe(1);
+      expect(prompts[0]).toContain('up to 2 questions');
+
+      nodeFetch.mockClear();
+      const sameRes = makeRes();
+      await middleware(
+        makeQuestionReq({ assistantId: 42, count: 2 }),
+        sameRes,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(sameRes.send).toHaveBeenCalledWith({
+        questions: ['Counted question?'],
+      });
+    });
+
+    it('shares fractional and large counts with their normalized prompt values', async () => {
+      const prompts = mockGenerationCapturingPrompts(['1. Fractional?']);
+      await middleware(
+        makeQuestionReq({ assistantId: 42, count: 2.5 }),
+        makeRes(),
+        next,
+      );
+      expect(prompts[0]).toContain('up to 2.5 questions');
+      nodeFetch.mockClear();
+      const fractionalRes = makeRes();
+      await middleware(
+        makeQuestionReq({ assistantId: 42, count: '2.5' }),
+        fractionalRes,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(fractionalRes.send).toHaveBeenCalledWith({
+        questions: ['Fractional?'],
+      });
+
+      const largePrompts = mockGenerationCapturingPrompts(['1. Large?']);
+      await middleware(
+        makeQuestionReq({ assistantId: 43, count: 1000000000 }),
+        makeRes(),
+        next,
+      );
+      expect(largePrompts[0]).toContain('up to 1000000000 questions');
+      nodeFetch.mockClear();
+      const largeRes = makeRes();
+      await middleware(
+        makeQuestionReq({ assistantId: 43, count: '1000000000' }),
+        largeRes,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(largeRes.send).toHaveBeenCalledWith({
+        questions: ['Large?'],
+      });
+    });
+
+    it('normalizes stateful topic objects once and uses that value for key and prompt', async () => {
+      let topicReads = 0;
+      const statefulTopic = {
+        get topic() {
+          topicReads += 1;
+          return topicReads === 1 ? 'Climate' : 'Wrong topic';
+        },
+      };
+      const prompts = mockGenerationCapturingPrompts(['1. Topic question?']);
+      await middleware(
+        makeQuestionReq({ assistantId: 42, topics: [statefulTopic] }),
+        makeRes(),
+        next,
+      );
+
+      expect(topicReads).toBe(1);
+      expect(prompts[0]).toContain('- Climate: 4 question(s)');
+      expect(prompts[0]).not.toContain('Wrong topic');
+
+      nodeFetch.mockClear();
+      const sameRes = makeRes();
+      await middleware(
+        makeQuestionReq({ assistantId: 42, topics: ['Climate'] }),
+        sameRes,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(sameRes.send).toHaveBeenCalledWith({
+        questions: ['Topic question?'],
+      });
     });
 
     it('hashes cache keys as SHA-256 hex without exposing raw inputs', () => {
@@ -2079,6 +2354,126 @@ describe('POST /_rq/questions', () => {
       consoleSpy.mockRestore();
     });
 
+    it('does not store partial content when the stream ends with an error packet', async () => {
+      const errorStream = [
+        JSON.stringify({
+          ind: 0,
+          obj: { content: '1. Partial question?\n2. Cut off' },
+        }),
+        JSON.stringify({
+          ind: 1,
+          obj: { type: 'error', error: 'Internal onyx error' },
+        }),
+      ].join('\n');
+      mockStreamGeneration(errorStream);
+      const req = makeQuestionReq();
+      const res = makeRes();
+      await middleware(req, res, next);
+
+      expect(res.send).toHaveBeenCalledWith({
+        questions: ['Partial question?', 'Cut off'],
+      });
+
+      nodeFetch.mockClear();
+      mockSuccessfulGeneration(['1. Whole question?']);
+      const res2 = makeRes();
+      await middleware(req, res2, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(res2.send).toHaveBeenCalledWith({
+        questions: ['Whole question?'],
+      });
+
+      nodeFetch.mockClear();
+      const res3 = makeRes();
+      await middleware(req, res3, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res3.send).toHaveBeenCalledWith({
+        questions: ['Whole question?'],
+      });
+    });
+
+    it('does not store partial content when a raw error line follows it', async () => {
+      const errorStream = [
+        JSON.stringify({
+          ind: 0,
+          obj: { content: '1. Raw partial?\n2. Half' },
+        }),
+        JSON.stringify({ error: 'boom' }),
+      ].join('\n');
+      mockStreamGeneration(errorStream);
+      const req = makeQuestionReq();
+      const res = makeRes();
+      await middleware(req, res, next);
+
+      expect(res.send).toHaveBeenCalledWith({
+        questions: ['Raw partial?', 'Half'],
+      });
+
+      nodeFetch.mockClear();
+      mockSuccessfulGeneration(['1. Whole after raw error?']);
+      const res2 = makeRes();
+      await middleware(req, res2, next);
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(res2.send).toHaveBeenCalledWith({
+        questions: ['Whole after raw error?'],
+      });
+
+      nodeFetch.mockClear();
+      const res3 = makeRes();
+      await middleware(req, res3, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res3.send).toHaveBeenCalledWith({
+        questions: ['Whole after raw error?'],
+      });
+    });
+
+    it('does not treat a null error value as an error packet', async () => {
+      const stream = [
+        JSON.stringify({
+          ind: 0,
+          obj: { content: '1. Null error question?' },
+        }),
+        JSON.stringify({ error: null }),
+        JSON.stringify({ obj: { error: null } }),
+      ].join('\n');
+      mockStreamGeneration(stream);
+      const req = makeQuestionReq();
+      const res = makeRes();
+      await middleware(req, res, next);
+      expect(res.send).toHaveBeenCalledWith({
+        questions: ['Null error question?'],
+      });
+
+      nodeFetch.mockClear();
+      const res2 = makeRes();
+      await middleware(req, res2, next);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(res2.send).toHaveBeenCalledWith({
+        questions: ['Null error question?'],
+      });
+    });
+
+    it("keeps today's response for a query request whose stream ends with an error packet", async () => {
+      const errorStream = [
+        JSON.stringify({ ind: 0, obj: { content: '1. Partial follow-up?' } }),
+        JSON.stringify({
+          ind: 1,
+          obj: { type: 'error', error: 'Internal onyx error' },
+        }),
+      ].join('\n');
+      mockStreamGeneration(errorStream);
+      const res = makeRes();
+      await middleware(
+        makeQuestionReq({ assistantId: 42, query: 'What is air quality?' }),
+        res,
+        next,
+      );
+
+      expect(res.send).toHaveBeenCalledWith({
+        questions: ['Partial follow-up?'],
+      });
+    });
+
     it('caches direct JSON array responses through the same store path', async () => {
       nodeFetch.mockImplementation((url) => {
         if (url.includes('/api/persona/')) {
@@ -2232,7 +2627,7 @@ describe('POST /_rq/questions', () => {
       });
     });
 
-    it('removes expired entries before evicting live ones when the cache is full', async () => {
+    it('removes entries past the maximum age before evicting live ones when the cache is full', async () => {
       // Entries 1..5 generated at t = 0
       for (let i = 1; i <= 5; i += 1) {
         mockSuccessfulGeneration([`1. Old expired ${i}?`]);
@@ -2249,8 +2644,8 @@ describe('POST /_rq/questions', () => {
         );
       }
 
-      // Advance 30 minutes, then fill entries 6..200
-      vi.advanceTimersByTime(30 * 60 * 1000);
+      // Advance 24 hours, then fill entries 6..200
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
       for (let i = 6; i <= 200; i += 1) {
         mockSuccessfulGeneration([`1. Live ${i}?`]);
         await middleware(
@@ -2266,7 +2661,7 @@ describe('POST /_rq/questions', () => {
         );
       }
 
-      // Advance another 30 minutes: entries 1..5 are expired (age 60m), 6..200 are live (age 30m)
+      // Advance another 30 minutes: entries 1..5 are past maximum age (24h30m), 6..200 are fresh (age 30m)
       vi.advanceTimersByTime(30 * 60 * 1000);
       mockSuccessfulGeneration(['1. Entry 201?']);
       await middleware(
@@ -2303,7 +2698,7 @@ describe('POST /_rq/questions', () => {
       });
       nodeFetch.mockClear();
 
-      // Entry 6 (oldest live entry) remained cached
+      // Entry 6 remained cached
       const res6 = makeRes();
       await middleware(
         {
@@ -2318,6 +2713,95 @@ describe('POST /_rq/questions', () => {
       );
       expect(nodeFetch).not.toHaveBeenCalled();
       expect(res6.send).toHaveBeenCalledWith({ questions: ['Live 6?'] });
+    });
+
+    it('keeps old sets within the maximum age when making room at the 200 limit and evicts the oldest', async () => {
+      for (let i = 1; i <= 5; i += 1) {
+        mockSuccessfulGeneration([`1. Old ${i}?`]);
+        await middleware(
+          {
+            url: '/_rq/questions',
+            method: 'POST',
+            headers: {},
+            body: { assistantId: i },
+            query: {},
+          },
+          makeRes(),
+          next,
+        );
+      }
+
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      for (let i = 6; i <= 200; i += 1) {
+        mockSuccessfulGeneration([`1. Fresh ${i}?`]);
+        await middleware(
+          {
+            url: '/_rq/questions',
+            method: 'POST',
+            headers: {},
+            body: { assistantId: i },
+            query: {},
+          },
+          makeRes(),
+          next,
+        );
+      }
+
+      mockSuccessfulGeneration(['1. Entry 201?']);
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 201 },
+          query: {},
+        },
+        makeRes(),
+        next,
+      );
+      nodeFetch.mockClear();
+
+      // Entry 1 (oldest, still within maximum age) was evicted
+      mockSuccessfulGeneration(['1. Old 1 regenerated?']);
+      const res1 = makeRes();
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 1 },
+          query: {},
+        },
+        res1,
+        next,
+      );
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
+      expect(res1.send).toHaveBeenCalledWith({
+        questions: ['Old 1 regenerated?'],
+      });
+      nodeFetch.mockClear();
+
+      // Entry 5 (old but within maximum age) is still served at once
+      const old5 = createDeferredFetch();
+      const res5 = makeRes();
+      const promise5 = middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 5 },
+          query: {},
+        },
+        res5,
+        next,
+      );
+      await flushMicrotasks();
+      expect(res5.send).toHaveBeenCalledWith({ questions: ['Old 5?'] });
+      expect(old5.sends).toHaveLength(1);
+      old5.resolveSend(0, ['1. Old 5 refreshed?']);
+      await promise5;
+      await flushMicrotasks();
+      await flushMicrotasks();
     });
 
     it('returns an oversized set (> 10 KB UTF-8 JSON) to the visitor without storing it', async () => {
@@ -2386,10 +2870,11 @@ describe('POST /_rq/questions', () => {
       });
     });
 
-    it('resolves with an empty list and stores nothing when the persona name cannot be converted to a string', async () => {
+    it('treats a persona whose name cannot be converted to a string as absent and caches under the no-persona key', async () => {
       const consoleSpy = vi
         .spyOn(console, 'error')
         .mockImplementation(() => {});
+      mockSuccessfulGeneration(['1. Is air clean?']);
       const badReq = {
         url: '/_rq/questions',
         method: 'POST',
@@ -2401,28 +2886,33 @@ describe('POST /_rq/questions', () => {
 
       await expect(middleware(badReq, badRes, next)).resolves.toBeUndefined();
 
-      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(consoleSpy).not.toHaveBeenCalled();
+      expect(nodeFetch).toHaveBeenCalledTimes(3);
       expect(badRes.status).toHaveBeenCalledWith(200);
       expect(badRes.set).toHaveBeenCalledWith(
         'Content-Type',
         'application/json',
       );
       expect(badRes.send).toHaveBeenCalledTimes(1);
-      expect(badRes.send).toHaveBeenCalledWith({ questions: [] });
+      expect(badRes.send).toHaveBeenCalledWith({
+        questions: ['Is air clean?'],
+      });
 
-      // Nothing was stored, so a valid request still fetches and caches.
-      mockSuccessfulGeneration(['1. Is air clean?']);
-      const validReq = {
-        url: '/_rq/questions',
-        method: 'POST',
-        headers: {},
-        body: { assistantId: 1, persona: { name: 'Advisor' } },
-        query: {},
-      };
-      const validRes = makeRes();
-      await middleware(validReq, validRes, next);
-      expect(nodeFetch).toHaveBeenCalledTimes(3);
-      expect(validRes.send).toHaveBeenCalledWith({
+      nodeFetch.mockClear();
+      const noPersonaRes = makeRes();
+      await middleware(
+        {
+          url: '/_rq/questions',
+          method: 'POST',
+          headers: {},
+          body: { assistantId: 1 },
+          query: {},
+        },
+        noPersonaRes,
+        next,
+      );
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(noPersonaRes.send).toHaveBeenCalledWith({
         questions: ['Is air clean?'],
       });
       consoleSpy.mockRestore();
@@ -2614,6 +3104,9 @@ describe('POST /_rq/questions', () => {
     });
 
     it('times out a shared generation at 60 s, aborts the running call, and ignores the late result', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
       const { sends, resolveSend } = createDeferredFetch();
       const runs = Array.from({ length: 3 }, () => {
         const res = makeRes();
@@ -2645,6 +3138,8 @@ describe('POST /_rq/questions', () => {
       vi.advanceTimersByTime(1);
       await Promise.all(runs.map(({ promise }) => promise));
 
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
+
       for (const { res } of runs) {
         expect(res.status).toHaveBeenCalledWith(200);
         expect(res.set).toHaveBeenCalledWith(
@@ -2673,9 +3168,13 @@ describe('POST /_rq/questions', () => {
       expect(freshRes.send).toHaveBeenCalledWith({
         questions: ['Fresh after timeout?'],
       });
+      consoleSpy.mockRestore();
     });
 
     it('starts a new generation for a request after a timeout while the old attempt is still pending', async () => {
+      const consoleSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
       const first = createDeferredFetch();
       const firstRes = makeRes();
       const firstPromise = middleware(makeQuestionReq(), firstRes, next);
@@ -2685,6 +3184,7 @@ describe('POST /_rq/questions', () => {
       await firstPromise;
 
       expect(firstRes.send).toHaveBeenCalledWith({ questions: [] });
+      expect(consoleSpy).toHaveBeenCalledTimes(1);
 
       nodeFetch.mockClear();
       const second = createDeferredFetch();
@@ -2705,6 +3205,7 @@ describe('POST /_rq/questions', () => {
       await flushMicrotasks();
       expect(firstRes.send).toHaveBeenCalledTimes(1);
       expect(nodeFetch).toHaveBeenCalledTimes(3);
+      consoleSpy.mockRestore();
     });
 
     it('clears the timeout once a shared generation completes', async () => {
@@ -2825,6 +3326,747 @@ describe('POST /_rq/questions', () => {
       });
       expect(followUpRes.send).toHaveBeenCalledWith({
         questions: ['Follow-up answer?'],
+      });
+    });
+
+    describe('background refresh of old sets', () => {
+      it('returns the old set at once while a background refresh is pending, then serves the refreshed set for a new lifetime', async () => {
+        const body = { assistantId: 42, topics: ['Climate'], count: 2 };
+        mockSuccessfulGeneration(['1. Old question?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000);
+
+        const { sends, resolveSend } = createDeferredFetch();
+        const resOld = makeRes();
+        const oldRequest = middleware(makeQuestionReq(body), resOld, next);
+
+        await flushMicrotasks();
+
+        expect(resOld.status).toHaveBeenCalledWith(200);
+        expect(resOld.set).toHaveBeenCalledWith(
+          'Content-Type',
+          'application/json',
+        );
+        expect(resOld.send).toHaveBeenCalledWith({
+          questions: ['Old question?'],
+        });
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(sends).toHaveLength(1);
+
+        resolveSend(0, ['1. Refreshed question?']);
+        await oldRequest;
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        const resRefreshed = makeRes();
+        await middleware(makeQuestionReq(body), resRefreshed, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resRefreshed.send).toHaveBeenCalledWith({
+          questions: ['Refreshed question?'],
+        });
+
+        vi.advanceTimersByTime(60 * 60 * 1000 - 1);
+        nodeFetch.mockClear();
+        const resBeforeLifetime = makeRes();
+        await middleware(makeQuestionReq(body), resBeforeLifetime, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resBeforeLifetime.send).toHaveBeenCalledWith({
+          questions: ['Refreshed question?'],
+        });
+      });
+
+      it('serves the old set just before 24 hours and makes the visitor wait at 24 hours', async () => {
+        mockSuccessfulGeneration(['1. Old 42?']);
+        await middleware(makeQuestionReq({ assistantId: 42 }), makeRes(), next);
+        mockSuccessfulGeneration(['1. Old 43?']);
+        await middleware(makeQuestionReq({ assistantId: 43 }), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(24 * 60 * 60 * 1000 - 1);
+
+        const before = createDeferredFetch();
+        const resBefore = makeRes();
+        const beforePromise = middleware(
+          makeQuestionReq({ assistantId: 42 }),
+          resBefore,
+          next,
+        );
+        await flushMicrotasks();
+
+        expect(resBefore.send).toHaveBeenCalledWith({
+          questions: ['Old 42?'],
+        });
+        expect(before.sends).toHaveLength(1);
+
+        before.resolveSend(0, ['1. Refreshed 42?']);
+        await beforePromise;
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        vi.advanceTimersByTime(1);
+        nodeFetch.mockClear();
+        const atLimit = createDeferredFetch();
+        const resAtLimit = makeRes();
+        const atLimitPromise = middleware(
+          makeQuestionReq({ assistantId: 43 }),
+          resAtLimit,
+          next,
+        );
+        await flushMicrotasks();
+
+        expect(resAtLimit.send).not.toHaveBeenCalled();
+        expect(atLimit.sends).toHaveLength(1);
+
+        atLimit.resolveSend(0, ['1. Fresh 43?']);
+        await atLimitPromise;
+        expect(resAtLimit.send).toHaveBeenCalledWith({
+          questions: ['Fresh 43?'],
+        });
+      });
+
+      it('uses the lifetime as maximum age when the lifetime is longer than 24 hours', async () => {
+        process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '1500';
+        const body = { assistantId: 42 };
+        mockSuccessfulGeneration(['1. Long lived?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+        const resAt24h = makeRes();
+        await middleware(makeQuestionReq(body), resAt24h, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resAt24h.send).toHaveBeenCalledWith({
+          questions: ['Long lived?'],
+        });
+
+        vi.advanceTimersByTime(60 * 60 * 1000 - 1);
+        nodeFetch.mockClear();
+        const resBefore25h = makeRes();
+        await middleware(makeQuestionReq(body), resBefore25h, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resBefore25h.send).toHaveBeenCalledWith({
+          questions: ['Long lived?'],
+        });
+
+        vi.advanceTimersByTime(1);
+        const atLimit = createDeferredFetch();
+        const resAt25h = makeRes();
+        const at25hPromise = middleware(makeQuestionReq(body), resAt25h, next);
+        await flushMicrotasks();
+        expect(resAt25h.send).not.toHaveBeenCalled();
+        expect(atLimit.sends).toHaveLength(1);
+
+        atLimit.resolveSend(0, ['1. After 25h?']);
+        await at25hPromise;
+        expect(resAt25h.send).toHaveBeenCalledWith({
+          questions: ['After 25h?'],
+        });
+      });
+
+      it('joins a running refresh when the old set passes the maximum age during it', async () => {
+        const body = { assistantId: 42 };
+        mockSuccessfulGeneration(['1. Old near limit?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(24 * 60 * 60 * 1000 - 30 * 1000);
+        const refresh = createDeferredFetch();
+        const resOld = makeRes();
+        const oldPromise = middleware(makeQuestionReq(body), resOld, next);
+        await flushMicrotasks();
+
+        expect(resOld.send).toHaveBeenCalledWith({
+          questions: ['Old near limit?'],
+        });
+        expect(refresh.sends).toHaveLength(1);
+
+        vi.advanceTimersByTime(30 * 1000);
+        const resJoined = makeRes();
+        const joinedPromise = middleware(
+          makeQuestionReq(body),
+          resJoined,
+          next,
+        );
+        await flushMicrotasks();
+
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(refresh.sends).toHaveLength(1);
+        expect(resJoined.send).not.toHaveBeenCalled();
+
+        refresh.resolveSend(0, ['1. Refreshed during limit?']);
+        await Promise.all([oldPromise, joinedPromise]);
+        expect(resOld.send).toHaveBeenCalledWith({
+          questions: ['Old near limit?'],
+        });
+        expect(resJoined.send).toHaveBeenCalledWith({
+          questions: ['Refreshed during limit?'],
+        });
+      });
+
+      it('starts exactly one background refresh when many visitors get the old set at once', async () => {
+        const body = { assistantId: 42 };
+        mockSuccessfulGeneration(['1. Old shared?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000);
+        const refresh = createDeferredFetch();
+        const runs = Array.from({ length: 20 }, () => {
+          const res = makeRes();
+          const promise = middleware(makeQuestionReq(body), res, next);
+          return { res, promise };
+        });
+
+        await Promise.all(runs.map(({ promise }) => promise));
+        await flushMicrotasks();
+
+        for (const { res } of runs) {
+          expect(res.send).toHaveBeenCalledWith({
+            questions: ['Old shared?'],
+          });
+        }
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(refresh.sends).toHaveLength(1);
+
+        refresh.resolveSend(0, ['1. New shared?']);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        const resNew = makeRes();
+        await middleware(makeQuestionReq(body), resNew, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resNew.send).toHaveBeenCalledWith({
+          questions: ['New shared?'],
+        });
+      });
+
+      it('does not start a refresh without a visitor request', async () => {
+        mockSuccessfulGeneration(['1. Idle old?']);
+        await middleware(makeQuestionReq(), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000 + 5 * 60 * 1000);
+        await flushMicrotasks();
+
+        expect(nodeFetch).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        {
+          label: 'upstream failure',
+          start: () => nodeFetch.mockResolvedValue({ ok: false, status: 404 }),
+          expectErrorLog: false,
+        },
+        {
+          label: 'empty result',
+          start: () => mockSuccessfulGeneration([]),
+          expectErrorLog: false,
+        },
+        {
+          label: 'thrown error',
+          start: () => nodeFetch.mockRejectedValue(new Error('network down')),
+          expectErrorLog: true,
+        },
+        {
+          label: 'oversized result',
+          start: () => mockSuccessfulGeneration([`${'é'.repeat(5200)}?`]),
+          expectErrorLog: false,
+        },
+      ])(
+        'keeps the old set when a refresh ends in $label and blocks a new refresh for 5 minutes and not less',
+        async ({ start, expectErrorLog }) => {
+          const consoleSpy = vi
+            .spyOn(console, 'error')
+            .mockImplementation(() => {});
+          const body = { assistantId: 42 };
+          mockSuccessfulGeneration(['1. Old question?']);
+          await middleware(makeQuestionReq(body), makeRes(), next);
+          nodeFetch.mockClear();
+
+          vi.advanceTimersByTime(60 * 60 * 1000);
+          start();
+          const resOld = makeRes();
+          await middleware(makeQuestionReq(body), resOld, next);
+          expect(resOld.send).toHaveBeenCalledWith({
+            questions: ['Old question?'],
+          });
+          await flushMicrotasks();
+          await flushMicrotasks();
+          await flushMicrotasks();
+
+          expect(consoleSpy).toHaveBeenCalledTimes(expectErrorLog ? 1 : 0);
+
+          nodeFetch.mockClear();
+          const resInCooldown = makeRes();
+          await middleware(makeQuestionReq(body), resInCooldown, next);
+          expect(resInCooldown.send).toHaveBeenCalledWith({
+            questions: ['Old question?'],
+          });
+          await flushMicrotasks();
+          expect(nodeFetch).not.toHaveBeenCalled();
+
+          vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+          const resJustBefore = makeRes();
+          await middleware(makeQuestionReq(body), resJustBefore, next);
+          expect(resJustBefore.send).toHaveBeenCalledWith({
+            questions: ['Old question?'],
+          });
+          await flushMicrotasks();
+          expect(nodeFetch).not.toHaveBeenCalled();
+
+          mockSuccessfulGeneration(['1. Retried question?']);
+          vi.advanceTimersByTime(1);
+          nodeFetch.mockClear();
+          const resRetry = makeRes();
+          await middleware(makeQuestionReq(body), resRetry, next);
+          expect(resRetry.send).toHaveBeenCalledWith({
+            questions: ['Old question?'],
+          });
+          await flushMicrotasks();
+          await flushMicrotasks();
+          await flushMicrotasks();
+          expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+          nodeFetch.mockClear();
+          const resRefreshed = makeRes();
+          await middleware(makeQuestionReq(body), resRefreshed, next);
+          expect(nodeFetch).not.toHaveBeenCalled();
+          expect(resRefreshed.send).toHaveBeenCalledWith({
+            questions: ['Retried question?'],
+          });
+          consoleSpy.mockRestore();
+        },
+      );
+
+      it('keeps the old set and starts the cooldown when a refresh stream ends with an error packet after partial content', async () => {
+        const body = { assistantId: 42 };
+        mockSuccessfulGeneration(['1. Old question?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000);
+        const errorStream = [
+          JSON.stringify({
+            ind: 0,
+            obj: { content: '1. Partial refresh?\n2. Half' },
+          }),
+          JSON.stringify({
+            ind: 1,
+            obj: { type: 'error', error: 'Internal onyx error' },
+          }),
+        ].join('\n');
+        mockStreamGeneration(errorStream);
+        const resOld = makeRes();
+        await middleware(makeQuestionReq(body), resOld, next);
+        expect(resOld.send).toHaveBeenCalledWith({
+          questions: ['Old question?'],
+        });
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        const resInCooldown = makeRes();
+        await middleware(makeQuestionReq(body), resInCooldown, next);
+        expect(resInCooldown.send).toHaveBeenCalledWith({
+          questions: ['Old question?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+        const resJustBefore = makeRes();
+        await middleware(makeQuestionReq(body), resJustBefore, next);
+        expect(resJustBefore.send).toHaveBeenCalledWith({
+          questions: ['Old question?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+
+        mockSuccessfulGeneration(['1. Retried question?']);
+        vi.advanceTimersByTime(1);
+        nodeFetch.mockClear();
+        const resRetry = makeRes();
+        await middleware(makeQuestionReq(body), resRetry, next);
+        expect(resRetry.send).toHaveBeenCalledWith({
+          questions: ['Old question?'],
+        });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+        nodeFetch.mockClear();
+        const resRefreshed = makeRes();
+        await middleware(makeQuestionReq(body), resRefreshed, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resRefreshed.send).toHaveBeenCalledWith({
+          questions: ['Retried question?'],
+        });
+      });
+
+      it('keeps the old set and starts the cooldown when a refresh stream ends with a raw error line after partial content', async () => {
+        const body = { assistantId: 42 };
+        mockSuccessfulGeneration(['1. Old before raw error?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000);
+        const errorStream = [
+          JSON.stringify({
+            ind: 0,
+            obj: { content: '1. Partial raw refresh?\n2. Half' },
+          }),
+          JSON.stringify({ error: 'boom' }),
+        ].join('\n');
+        mockStreamGeneration(errorStream);
+        const resOld = makeRes();
+        await middleware(makeQuestionReq(body), resOld, next);
+        expect(resOld.send).toHaveBeenCalledWith({
+          questions: ['Old before raw error?'],
+        });
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        const resInCooldown = makeRes();
+        await middleware(makeQuestionReq(body), resInCooldown, next);
+        expect(resInCooldown.send).toHaveBeenCalledWith({
+          questions: ['Old before raw error?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+        const resJustBefore = makeRes();
+        await middleware(makeQuestionReq(body), resJustBefore, next);
+        expect(resJustBefore.send).toHaveBeenCalledWith({
+          questions: ['Old before raw error?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+
+        mockSuccessfulGeneration(['1. Retried after raw error?']);
+        vi.advanceTimersByTime(1);
+        nodeFetch.mockClear();
+        const resRetry = makeRes();
+        await middleware(makeQuestionReq(body), resRetry, next);
+        expect(resRetry.send).toHaveBeenCalledWith({
+          questions: ['Old before raw error?'],
+        });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+        nodeFetch.mockClear();
+        const resRefreshed = makeRes();
+        await middleware(makeQuestionReq(body), resRefreshed, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resRefreshed.send).toHaveBeenCalledWith({
+          questions: ['Retried after raw error?'],
+        });
+      });
+
+      it('logs once, answers each waiter once and sets the cooldown when an aborted refresh rejects with AbortError', async () => {
+        const consoleSpy = vi
+          .spyOn(console, 'error')
+          .mockImplementation(() => {});
+        const body = { assistantId: 42 };
+        mockSuccessfulGeneration(['1. Old before abort?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000);
+        const sends = [];
+        nodeFetch.mockImplementation((url, opts) => {
+          if (url.includes('/api/persona/')) {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.resolve({ id: 42 }),
+            });
+          }
+          if (url.includes('/api/chat/create-chat-session')) {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.resolve({ chat_session_id: 'session-abort' }),
+            });
+          }
+          if (url.includes('/api/chat/send-chat-message')) {
+            const promise = new Promise((resolve, reject) => {
+              opts.signal.addEventListener('abort', () => {
+                const error = new Error('The operation was aborted');
+                error.name = 'AbortError';
+                reject(error);
+              });
+            });
+            sends.push({ opts, promise });
+            return promise;
+          }
+          return Promise.resolve({ ok: false, status: 404 });
+        });
+
+        const runs = Array.from({ length: 3 }, () => {
+          const res = makeRes();
+          const promise = middleware(makeQuestionReq(body), res, next);
+          return { res, promise };
+        });
+        await Promise.all(runs.map(({ promise }) => promise));
+        await flushMicrotasks();
+        expect(sends).toHaveLength(1);
+
+        vi.advanceTimersByTime(60 * 1000);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        expect(consoleSpy).toHaveBeenCalledTimes(1);
+        expect(sends[0].opts.signal.aborted).toBe(true);
+        for (const { res } of runs) {
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(res.send).toHaveBeenCalledTimes(1);
+          expect(res.send).toHaveBeenCalledWith({
+            questions: ['Old before abort?'],
+          });
+        }
+
+        nodeFetch.mockClear();
+        const resInCooldown = makeRes();
+        await middleware(makeQuestionReq(body), resInCooldown, next);
+        expect(resInCooldown.send).toHaveBeenCalledWith({
+          questions: ['Old before abort?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+        const resJustBefore = makeRes();
+        await middleware(makeQuestionReq(body), resJustBefore, next);
+        expect(resJustBefore.send).toHaveBeenCalledWith({
+          questions: ['Old before abort?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+
+        mockSuccessfulGeneration(['1. Retried after abort?']);
+        vi.advanceTimersByTime(1);
+        nodeFetch.mockClear();
+        const resRetry = makeRes();
+        await middleware(makeQuestionReq(body), resRetry, next);
+        expect(resRetry.send).toHaveBeenCalledWith({
+          questions: ['Old before abort?'],
+        });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(consoleSpy).toHaveBeenCalledTimes(1);
+        consoleSpy.mockRestore();
+      });
+
+      it('logs one error line without request content when a refresh times out and blocks a new refresh for 5 minutes', async () => {
+        const consoleSpy = vi
+          .spyOn(console, 'error')
+          .mockImplementation(() => {});
+        const body = {
+          assistantId: 42,
+          persona: {
+            name: 'SecretPersona',
+            description: 'SecretDescription',
+          },
+          topics: ['SecretTopic'],
+        };
+        mockSuccessfulGeneration(['1. Old timed?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000);
+        const pending = createDeferredFetch();
+        const resOld = makeRes();
+        await middleware(makeQuestionReq(body), resOld, next);
+        await flushMicrotasks();
+        expect(resOld.send).toHaveBeenCalledWith({
+          questions: ['Old timed?'],
+        });
+        expect(pending.sends).toHaveLength(1);
+
+        vi.advanceTimersByTime(60 * 1000);
+        await flushMicrotasks();
+
+        expect(consoleSpy).toHaveBeenCalledTimes(1);
+        const loggedLine = consoleSpy.mock.calls[0].map(String).join(' ');
+        expect(loggedLine).not.toContain('\n');
+        expect(loggedLine).not.toContain('SecretPersona');
+        expect(loggedLine).not.toContain('SecretDescription');
+        expect(loggedLine).not.toContain('SecretTopic');
+
+        nodeFetch.mockClear();
+        const resInCooldown = makeRes();
+        await middleware(makeQuestionReq(body), resInCooldown, next);
+        expect(resInCooldown.send).toHaveBeenCalledWith({
+          questions: ['Old timed?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+
+        vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+        const resJustBefore = makeRes();
+        await middleware(makeQuestionReq(body), resJustBefore, next);
+        expect(resJustBefore.send).toHaveBeenCalledWith({
+          questions: ['Old timed?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+
+        mockSuccessfulGeneration(['1. Retried after timeout?']);
+        vi.advanceTimersByTime(1);
+        nodeFetch.mockClear();
+        const resRetry = makeRes();
+        await middleware(makeQuestionReq(body), resRetry, next);
+        expect(resRetry.send).toHaveBeenCalledWith({
+          questions: ['Old timed?'],
+        });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+        pending.resolveSend(0, ['1. Late after timeout?']);
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(consoleSpy).toHaveBeenCalledTimes(1);
+
+        nodeFetch.mockClear();
+        const resRefreshed = makeRes();
+        await middleware(makeQuestionReq(body), resRefreshed, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(resRefreshed.send).toHaveBeenCalledWith({
+          questions: ['Retried after timeout?'],
+        });
+        consoleSpy.mockRestore();
+      });
+
+      it('keeps the refresh cooldown per set', async () => {
+        mockSuccessfulGeneration(['1. Old 42?']);
+        await middleware(makeQuestionReq({ assistantId: 42 }), makeRes(), next);
+        mockSuccessfulGeneration(['1. Old 43?']);
+        await middleware(makeQuestionReq({ assistantId: 43 }), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000);
+        nodeFetch.mockResolvedValue({ ok: false, status: 500 });
+        const res42 = makeRes();
+        await middleware(makeQuestionReq({ assistantId: 42 }), res42, next);
+        expect(res42.send).toHaveBeenCalledWith({ questions: ['Old 42?'] });
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        mockSuccessfulGeneration(['1. Fresh 43?']);
+        const res43 = makeRes();
+        await middleware(makeQuestionReq({ assistantId: 43 }), res43, next);
+        expect(res43.send).toHaveBeenCalledWith({ questions: ['Old 43?'] });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+        nodeFetch.mockClear();
+        const res42Again = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42 }),
+          res42Again,
+          next,
+        );
+        expect(res42Again.send).toHaveBeenCalledWith({
+          questions: ['Old 42?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).not.toHaveBeenCalled();
+      });
+
+      it('does not apply the refresh cooldown when the old set has passed the maximum age', async () => {
+        const body = { assistantId: 42 };
+        mockSuccessfulGeneration(['1. Old at edge?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(24 * 60 * 60 * 1000 - 30 * 1000);
+        const refresh = createDeferredFetch();
+        const resOld = makeRes();
+        const oldPromise = middleware(makeQuestionReq(body), resOld, next);
+        await flushMicrotasks();
+        expect(resOld.send).toHaveBeenCalledWith({
+          questions: ['Old at edge?'],
+        });
+        expect(refresh.sends).toHaveLength(1);
+
+        vi.advanceTimersByTime(30 * 1000);
+        const resJoined = makeRes();
+        const joinedPromise = middleware(
+          makeQuestionReq(body),
+          resJoined,
+          next,
+        );
+        await flushMicrotasks();
+        expect(refresh.sends).toHaveLength(1);
+
+        refresh.resolveSend(0, []);
+        await Promise.all([oldPromise, joinedPromise]);
+        expect(resJoined.send).toHaveBeenCalledWith({ questions: [] });
+
+        nodeFetch.mockClear();
+        mockSuccessfulGeneration(['1. Immediate retry?']);
+        const resRetry = makeRes();
+        await middleware(makeQuestionReq(body), resRetry, next);
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(resRetry.send).toHaveBeenCalledWith({
+          questions: ['Immediate retry?'],
+        });
+      });
+
+      it('does not refresh the old set for requests with a query, an answer, or the cache off', async () => {
+        const body = { assistantId: 42 };
+        mockSuccessfulGeneration(['1. Old protected?']);
+        await middleware(makeQuestionReq(body), makeRes(), next);
+        nodeFetch.mockClear();
+
+        vi.advanceTimersByTime(60 * 60 * 1000);
+        mockSuccessfulGeneration(['1. Query follow-up?']);
+        const resQuery = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42, query: 'What is air quality?' }),
+          resQuery,
+          next,
+        );
+        expect(resQuery.send).toHaveBeenCalledWith({
+          questions: ['Query follow-up?'],
+        });
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+        nodeFetch.mockClear();
+        process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '0';
+        mockSuccessfulGeneration(['1. Uncached follow-up?']);
+        const resOff = makeRes();
+        await middleware(makeQuestionReq(body), resOff, next);
+        expect(resOff.send).toHaveBeenCalledWith({
+          questions: ['Uncached follow-up?'],
+        });
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+
+        nodeFetch.mockClear();
+        delete process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES;
+        const resOld = makeRes();
+        await middleware(makeQuestionReq(body), resOld, next);
+        expect(resOld.send).toHaveBeenCalledWith({
+          questions: ['Old protected?'],
+        });
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
       });
     });
   });

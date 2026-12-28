@@ -4,15 +4,18 @@ import debug from 'debug';
 
 import fs from 'fs';
 import {
+  DEFAULT_SEED_QUESTIONS_COUNT,
   extractQuestions,
   buildQuestionsPrompt,
+  normalizeTopics,
 } from './ChatBlock/utils/seedQuestions';
 import {
   buildSeedQuestionsCacheKey,
   deleteRunningSeedQuestionsGeneration,
   getRunningSeedQuestionsGeneration,
-  getSeedQuestionsCache,
+  getSeedQuestionsCacheEntry,
   getSeedQuestionsCacheTtlMs,
+  markSeedQuestionsRefreshCooldown,
   setRunningSeedQuestionsGeneration,
   setSeedQuestionsCache,
 } from './seedQuestionsCache';
@@ -609,6 +612,27 @@ async function send_onyx_request(
   }
 }
 
+function hasErrorValue(obj) {
+  return (
+    obj !== null &&
+    typeof obj === 'object' &&
+    Object.prototype.hasOwnProperty.call(obj, 'error') &&
+    obj.error != null
+  );
+}
+
+function isStreamErrorPacket(packet) {
+  if (!packet || typeof packet !== 'object') {
+    return false;
+  }
+  return (
+    packet.obj?.type === 'error' ||
+    packet.type === 'error' ||
+    hasErrorValue(packet) ||
+    hasErrorValue(packet.obj)
+  );
+}
+
 async function generateQuestions({
   onyxUrl,
   apiKey,
@@ -633,7 +657,7 @@ async function generateQuestions({
     log(
       `Questions assistant ${numericAssistantId} not found on Onyx (${checkRes.status})`,
     );
-    return [];
+    return { questions: [], streamErrored: false };
   }
 
   const sessionRes = await fetch(`${onyxUrl}/api/chat/create-chat-session`, {
@@ -653,7 +677,7 @@ async function generateQuestions({
     log(
       `Failed to create session for assistant ${numericAssistantId} (${sessionRes.status})`,
     );
-    return [];
+    return { questions: [], streamErrored: false };
   }
 
   const sessionData = await sessionRes.json();
@@ -720,20 +744,27 @@ async function generateQuestions({
     log(
       `Failed to send message to questions assistant ${numericAssistantId} (${sendRes.status})`,
     );
-    return [];
+    return { questions: [], streamErrored: false };
   }
 
   const rawText = await sendRes.text();
   let accumulatedText = '';
   let sawJsonPacket = false;
+  let streamErrored = false;
   const lines = (rawText || '').split('\n');
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
       const packet = JSON.parse(trimmed);
+      if (isStreamErrorPacket(packet)) {
+        streamErrored = true;
+      }
       if (Array.isArray(packet) || packet?.questions) {
-        return extractQuestions(trimmed, persona?.name);
+        return {
+          questions: extractQuestions(trimmed, persona?.name),
+          streamErrored,
+        };
       }
       sawJsonPacket = true;
       if (packet.obj?.content) {
@@ -754,7 +785,10 @@ async function generateQuestions({
         ? accumulatedText
         : rawText
       : '';
-  return extractQuestions(textToParse, persona?.name);
+  return {
+    questions: extractQuestions(textToParse, persona?.name),
+    streamErrored,
+  };
 }
 
 function startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs }) {
@@ -764,16 +798,20 @@ function startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs }) {
   let timedOut = false;
 
   const runGeneration = async () => {
+    let stored = false;
     try {
-      const questions = await generateQuestions({
+      const { questions, streamErrored } = await generateQuestions({
         ...generationArgs,
         signal: controller.signal,
       });
       if (timedOut) {
         return [];
       }
-      if (questions.length > 0) {
-        setSeedQuestionsCache(cacheKey, questions, ttlMs);
+      if (!streamErrored && questions.length > 0) {
+        stored = setSeedQuestionsCache(cacheKey, questions, ttlMs);
+      }
+      if (!stored) {
+        markSeedQuestionsRefreshCooldown(cacheKey, ttlMs);
       }
       return questions;
     } catch (error) {
@@ -781,6 +819,7 @@ function startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs }) {
         return [];
       }
       console.error('Error in handleQuestions:', error);
+      markSeedQuestionsRefreshCooldown(cacheKey, ttlMs);
       return [];
     } finally {
       clearTimeout(timeoutId);
@@ -794,6 +833,12 @@ function startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs }) {
       clearTimeout(timeoutId);
       controller.abort();
       deleteRunningSeedQuestionsGeneration(cacheKey, sharedPromise);
+      console.error(
+        `Seed questions generation timed out after ${
+          SEED_QUESTIONS_GENERATION_TIMEOUT_MS / 1000
+        } seconds`,
+      );
+      markSeedQuestionsRefreshCooldown(cacheKey, ttlMs);
       resolve([]);
     }, SEED_QUESTIONS_GENERATION_TIMEOUT_MS);
   });
@@ -801,6 +846,54 @@ function startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs }) {
   sharedPromise = Promise.race([runGeneration(), timeoutPromise]);
   setRunningSeedQuestionsGeneration(cacheKey, sharedPromise);
   return sharedPromise;
+}
+
+function normalizeSeedPersona(persona) {
+  const name = typeof persona?.name === 'string' ? persona.name.trim() : '';
+  const description =
+    typeof persona?.description === 'string' ? persona.description.trim() : '';
+  if (!name && !description) {
+    return undefined;
+  }
+  return {
+    ...(name ? { name } : {}),
+    ...(description ? { description } : {}),
+  };
+}
+
+function normalizeSeedCount(count) {
+  const numericCount = Number(count);
+  return numericCount > 0 ? numericCount : DEFAULT_SEED_QUESTIONS_COUNT;
+}
+
+function sendQuestions(res, questions) {
+  res.status(200);
+  res.set('Content-Type', 'application/json');
+  res.send({ questions: [...questions] });
+}
+
+function shouldStartSeedQuestionsRefresh(cachedEntry, cacheKey) {
+  return (
+    !cachedEntry.isFresh &&
+    !cachedEntry.refreshBlocked &&
+    !getRunningSeedQuestionsGeneration(cacheKey)
+  );
+}
+
+function startBackgroundRefresh({
+  cacheKey,
+  ttlMs,
+  generationArgs,
+  cachedEntry,
+}) {
+  if (!shouldStartSeedQuestionsRefresh(cachedEntry, cacheKey)) {
+    return;
+  }
+  try {
+    startSharedQuestionsGeneration({ cacheKey, ttlMs, generationArgs });
+  } catch (error) {
+    console.error('Error in handleQuestions:', error);
+  }
 }
 
 async function handleQuestions(req, res) {
@@ -832,9 +925,7 @@ async function handleQuestions(req, res) {
     !isStringOrNumber ||
     !/^\d+$/.test(String(targetAssistantId).trim())
   ) {
-    res.status(200);
-    res.set('Content-Type', 'application/json');
-    res.send({ questions: [] });
+    sendQuestions(res, []);
     return;
   }
 
@@ -844,33 +935,33 @@ async function handleQuestions(req, res) {
   const apiKey = process.env.ONYX_API_KEY; //betterleaks:allow
 
   if (!onyxUrl || !apiKey) {
-    res.status(200);
-    res.set('Content-Type', 'application/json');
-    res.send({ questions: [] });
+    sendQuestions(res, []);
     return;
   }
 
   try {
     const query = body.query || queryParams.query;
     const answer = body.answer || queryParams.answer;
-    let topics = body.topics;
-    if (!topics && queryParams.topics) {
-      topics = queryParams.topics
+    let rawTopics = body.topics;
+    if (!rawTopics && queryParams.topics) {
+      rawTopics = queryParams.topics
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean);
     }
-    const count = body.count || queryParams.count;
-    let persona = body.persona;
+    const topics = normalizeTopics(rawTopics);
+    const count = normalizeSeedCount(body.count || queryParams.count);
+    let rawPersona = body.persona;
     if (
-      !persona &&
+      !rawPersona &&
       (queryParams.personaName || queryParams.personaDescription)
     ) {
-      persona = {
+      rawPersona = {
         name: queryParams.personaName,
         description: queryParams.personaDescription,
       };
     }
+    const persona = normalizeSeedPersona(rawPersona);
 
     const ttlMs = getSeedQuestionsCacheTtlMs();
     const cacheKey =
@@ -882,58 +973,48 @@ async function handleQuestions(req, res) {
             count,
           })
         : null;
+    const generationArgs = {
+      onyxUrl,
+      apiKey,
+      numericAssistantId,
+      query,
+      answer,
+      topics,
+      count,
+      persona,
+    };
 
-    if (cacheKey) {
-      const cached = getSeedQuestionsCache(cacheKey, ttlMs);
-      if (cached) {
-        res.status(200);
-        res.set('Content-Type', 'application/json');
-        res.send({ questions: cached });
-        return;
-      }
+    if (!cacheKey) {
+      const { questions } = await generateQuestions(generationArgs);
+      sendQuestions(res, questions);
+      return;
     }
 
-    let questions;
-    if (cacheKey) {
-      let sharedPromise = getRunningSeedQuestionsGeneration(cacheKey);
-      if (!sharedPromise) {
-        sharedPromise = startSharedQuestionsGeneration({
-          cacheKey,
-          ttlMs,
-          generationArgs: {
-            onyxUrl,
-            apiKey,
-            numericAssistantId,
-            query,
-            answer,
-            topics,
-            count,
-            persona,
-          },
-        });
-      }
-      questions = await sharedPromise;
-    } else {
-      questions = await generateQuestions({
-        onyxUrl,
-        apiKey,
-        numericAssistantId,
-        query,
-        answer,
-        topics,
-        count,
-        persona,
+    const cachedEntry = getSeedQuestionsCacheEntry(cacheKey, ttlMs);
+    if (cachedEntry) {
+      sendQuestions(res, cachedEntry.questions);
+      startBackgroundRefresh({
+        cacheKey,
+        ttlMs,
+        generationArgs,
+        cachedEntry,
+      });
+      return;
+    }
+
+    let sharedPromise = getRunningSeedQuestionsGeneration(cacheKey);
+    if (!sharedPromise) {
+      sharedPromise = startSharedQuestionsGeneration({
+        cacheKey,
+        ttlMs,
+        generationArgs,
       });
     }
-
-    res.status(200);
-    res.set('Content-Type', 'application/json');
-    res.send({ questions: [...questions] });
+    const questions = await sharedPromise;
+    sendQuestions(res, questions);
   } catch (error) {
     console.error('Error in handleQuestions:', error);
-    res.status(200);
-    res.set('Content-Type', 'application/json');
-    res.send({ questions: [] });
+    sendQuestions(res, []);
   }
 }
 

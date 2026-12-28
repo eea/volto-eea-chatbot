@@ -246,6 +246,11 @@ This document lists the environment variables used in the Volto Chatbot project.
 - `ONYX_SEED_QUESTIONS_CACHE_MINUTES`
   Lifetime in minutes for the server-side in-memory cache of generated seed
   questions (`/_rq/questions`). Set to `0` to disable caching.
+  Once a stored set is older than the lifetime it is still served immediately
+  while the server refreshes it in the background; sets older than 24 hours (or
+  the lifetime, if longer) are discarded and the visitor waits for a new
+  generation. A refresh that ends without a stored result keeps the old set and
+  is not retried for that set for 5 minutes.
   Default: `60`.
 
 - `RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS`

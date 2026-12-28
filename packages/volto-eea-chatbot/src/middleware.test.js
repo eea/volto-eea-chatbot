@@ -4069,5 +4069,290 @@ describe('POST /_rq/questions', () => {
         expect(nodeFetch).toHaveBeenCalledTimes(3);
       });
     });
+
+    describe('wait:false', () => {
+      it('answers pending at once on a cache miss, starts one shared generation and stores its result', async () => {
+        const { sends, resolveSend } = createDeferredFetch();
+        const res = makeRes();
+
+        await expect(
+          middleware(
+            makeQuestionReq({ assistantId: 42, wait: false }),
+            res,
+            next,
+          ),
+        ).resolves.toBeUndefined();
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.set).toHaveBeenCalledWith(
+          'Content-Type',
+          'application/json',
+        );
+        expect(res.send).toHaveBeenCalledWith({
+          questions: [],
+          pending: true,
+        });
+
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(sends).toHaveLength(1);
+
+        resolveSend(0, ['1. Generated after pending?']);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        const followUpRes = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42 }),
+          followUpRes,
+          next,
+        );
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(followUpRes.send).toHaveBeenCalledWith({
+          questions: ['Generated after pending?'],
+        });
+      });
+
+      it('joins a running generation instead of starting another and still answers pending at once', async () => {
+        const { sends, resolveSend } = createDeferredFetch();
+        const waitingRes = makeRes();
+        const waitingPromise = middleware(
+          makeQuestionReq({ assistantId: 42 }),
+          waitingRes,
+          next,
+        );
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(sends).toHaveLength(1);
+        expect(waitingRes.send).not.toHaveBeenCalled();
+
+        const pendingRes = makeRes();
+        await expect(
+          middleware(
+            makeQuestionReq({ assistantId: 42, wait: false }),
+            pendingRes,
+            next,
+          ),
+        ).resolves.toBeUndefined();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(sends).toHaveLength(1);
+        expect(pendingRes.send).toHaveBeenCalledWith({
+          questions: [],
+          pending: true,
+        });
+        expect(waitingRes.send).not.toHaveBeenCalled();
+
+        resolveSend(0, ['1. Shared running question?']);
+        await waitingPromise;
+        expect(waitingRes.send).toHaveBeenCalledWith({
+          questions: ['Shared running question?'],
+        });
+      });
+
+      it('starts exactly one generation for many simultaneous wait:false requests', async () => {
+        const { sends, resolveSend } = createDeferredFetch();
+        const runs = Array.from({ length: 5 }, () => {
+          const res = makeRes();
+          return {
+            res,
+            promise: middleware(
+              makeQuestionReq({ assistantId: 42, wait: false }),
+              res,
+              next,
+            ),
+          };
+        });
+
+        await Promise.all(runs.map(({ promise }) => promise));
+        await flushMicrotasks();
+
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(sends).toHaveLength(1);
+        for (const { res } of runs) {
+          expect(res.send).toHaveBeenCalledWith({
+            questions: [],
+            pending: true,
+          });
+        }
+
+        resolveSend(0, ['1. One shared generation?']);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        const storedRes = makeRes();
+        await middleware(makeQuestionReq({ assistantId: 42 }), storedRes, next);
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(storedRes.send).toHaveBeenCalledWith({
+          questions: ['One shared generation?'],
+        });
+      });
+
+      it('returns a fresh stored set exactly as without wait:false', async () => {
+        mockSuccessfulGeneration(['1. Fresh stored?']);
+        await middleware(makeQuestionReq({ assistantId: 42 }), makeRes(), next);
+        nodeFetch.mockClear();
+
+        const res = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42, wait: false }),
+          res,
+          next,
+        );
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(res.send).toHaveBeenCalledWith({
+          questions: ['Fresh stored?'],
+        });
+      });
+
+      it('returns an old stored set at once and refreshes it in the background exactly as without wait:false', async () => {
+        mockSuccessfulGeneration(['1. Old stored?']);
+        await middleware(makeQuestionReq({ assistantId: 42 }), makeRes(), next);
+        nodeFetch.mockClear();
+        vi.advanceTimersByTime(60 * 60 * 1000);
+
+        const refresh = createDeferredFetch();
+        const res = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42, wait: false }),
+          res,
+          next,
+        );
+        expect(res.send).toHaveBeenCalledWith({ questions: ['Old stored?'] });
+        await flushMicrotasks();
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(refresh.sends).toHaveLength(1);
+
+        refresh.resolveSend(0, ['1. Refreshed after pending?']);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        const refreshedRes = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42 }),
+          refreshedRes,
+          next,
+        );
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(refreshedRes.send).toHaveBeenCalledWith({
+          questions: ['Refreshed after pending?'],
+        });
+      });
+
+      it('ignores wait:false when the cache is off and waits for the generation', async () => {
+        process.env.ONYX_SEED_QUESTIONS_CACHE_MINUTES = '0';
+        mockSuccessfulGeneration(['1. Uncached question?']);
+
+        const res = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42, wait: false }),
+          res,
+          next,
+        );
+        expect(nodeFetch).toHaveBeenCalledTimes(3);
+        expect(res.send).toHaveBeenCalledWith({
+          questions: ['Uncached question?'],
+        });
+      });
+
+      it.each([
+        { label: 'a query', extra: { query: 'What is air quality?' } },
+        { label: 'an answer', extra: { answer: 'Air quality is improving.' } },
+      ])(
+        'ignores wait:false with $label and waits for the generation',
+        async ({ extra }) => {
+          mockSuccessfulGeneration(['1. Follow-up question?']);
+
+          const res = makeRes();
+          await middleware(
+            makeQuestionReq({ assistantId: 42, wait: false, ...extra }),
+            res,
+            next,
+          );
+          expect(nodeFetch).toHaveBeenCalledTimes(3);
+          expect(res.send).toHaveBeenCalledWith({
+            questions: ['Follow-up question?'],
+          });
+        },
+      );
+
+      it('treats any wait value other than false as the current waiting behaviour', async () => {
+        mockSuccessfulGeneration(['1. Wait true question?']);
+
+        const res = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42, wait: true }),
+          res,
+          next,
+        );
+        expect(res.send).toHaveBeenCalledWith({
+          questions: ['Wait true question?'],
+        });
+      });
+
+      it('does not include wait in the cache key', async () => {
+        const { resolveSend } = createDeferredFetch();
+        const pendingRes = makeRes();
+        await middleware(
+          makeQuestionReq({
+            assistantId: 42,
+            topics: ['Climate'],
+            count: 2,
+            wait: false,
+          }),
+          pendingRes,
+          next,
+        );
+        expect(pendingRes.send).toHaveBeenCalledWith({
+          questions: [],
+          pending: true,
+        });
+        await flushMicrotasks();
+        resolveSend(0, ['1. Same key question?']);
+        await flushMicrotasks();
+        await flushMicrotasks();
+
+        nodeFetch.mockClear();
+        const sameKeyRes = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42, topics: ['Climate'], count: 2 }),
+          sameKeyRes,
+          next,
+        );
+        expect(nodeFetch).not.toHaveBeenCalled();
+        expect(sameKeyRes.send).toHaveBeenCalledWith({
+          questions: ['Same key question?'],
+        });
+      });
+
+      it('has no unhandled rejection when a background generation fails after answering pending', async () => {
+        const consoleSpy = vi
+          .spyOn(console, 'error')
+          .mockImplementation(() => {});
+        const unhandled = vi.fn();
+        process.on('unhandledRejection', unhandled);
+        nodeFetch.mockRejectedValue(new Error('network down'));
+
+        const res = makeRes();
+        await middleware(
+          makeQuestionReq({ assistantId: 42, wait: false }),
+          res,
+          next,
+        );
+        expect(res.send).toHaveBeenCalledWith({
+          questions: [],
+          pending: true,
+        });
+        await flushMicrotasks();
+        await flushMicrotasks();
+        await Promise.resolve();
+
+        expect(unhandled).not.toHaveBeenCalled();
+        process.off('unhandledRejection', unhandled);
+        consoleSpy.mockRestore();
+      });
+    });
   });
 });

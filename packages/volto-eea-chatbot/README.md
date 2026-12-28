@@ -251,6 +251,10 @@ This document lists the environment variables used in the Volto Chatbot project.
   the lifetime, if longer) are discarded and the visitor waits for a new
   generation. A refresh that ends without a stored result keeps the old set and
   is not retried for that set for 5 minutes.
+  A `POST /_rq/questions` body may send `wait: false` so that a cache miss
+  answers `{"questions":[],"pending":true}` at once while the shared
+  generation starts in the background; with a stored set, with the cache off,
+  or with a query or answer, `wait` is ignored.
   Default: `60`.
 
 - `RAZZLE_CHATBOT_CONTEXT_BUDGET_CHARS`

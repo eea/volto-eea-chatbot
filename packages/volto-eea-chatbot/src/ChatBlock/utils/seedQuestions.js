@@ -2,7 +2,6 @@
  * Single source of truth for seed questions default configuration.
  */
 export const DEFAULT_SEED_QUESTIONS_COUNT = 4;
-export const DEFAULT_SEED_QUESTIONS_CACHE_MINUTES = 10;
 
 /**
  * Utility functions for extracting and parsing seed and related questions.
@@ -290,90 +289,4 @@ export function dedupeQuestions(questions) {
   return [
     ...new Set(questions.filter((q) => typeof q === 'string' && q.trim())),
   ];
-}
-
-/**
- * Includes expired entries, so callers can show them while regenerating.
- *
- * @param {string} cacheKey
- * @param {number} [cacheMinutes]
- * @returns {{questions: string[], timestamp: number, ageMs: number, isExpired: boolean}|null}
- */
-export function readCachedSeedQuestions(
-  cacheKey,
-  cacheMinutes = DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
-) {
-  if (typeof window === 'undefined' || !cacheKey) {
-    return null;
-  }
-  try {
-    // The localStorage getter itself can throw, so it stays inside try
-    if (!window.localStorage) return null;
-    const raw = window.localStorage.getItem(cacheKey);
-    if (!raw) return null;
-    const entry = JSON.parse(raw);
-    if (
-      !entry ||
-      !Array.isArray(entry.questions) ||
-      entry.questions.length === 0
-    ) {
-      return null;
-    }
-    const questions = dedupeQuestions(entry.questions);
-    if (questions.length === 0) return null;
-
-    const maxAgeMs =
-      (Number(cacheMinutes) > 0
-        ? Number(cacheMinutes)
-        : DEFAULT_SEED_QUESTIONS_CACHE_MINUTES) *
-      60 *
-      1000;
-    const timestamp = Number(entry.timestamp) || 0;
-    const ageMs = Math.max(0, Date.now() - timestamp);
-
-    return {
-      questions,
-      timestamp,
-      ageMs,
-      isExpired: ageMs >= maxAgeMs,
-    };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * @param {string} cacheKey
- * @param {number} [cacheMinutes]
- * @returns {string[]|null}
- */
-export function loadCachedSeedQuestions(
-  cacheKey,
-  cacheMinutes = DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
-) {
-  const entry = readCachedSeedQuestions(cacheKey, cacheMinutes);
-  return entry && !entry.isExpired ? entry.questions : null;
-}
-
-/**
- * @param {string} cacheKey
- * @param {string[]} questions
- */
-export function saveCachedSeedQuestions(cacheKey, questions) {
-  if (!cacheKey || !Array.isArray(questions)) {
-    return;
-  }
-  const unique = dedupeQuestions(questions);
-  if (unique.length === 0) return;
-
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    const entry = {
-      timestamp: Date.now(),
-      questions: unique,
-    };
-    window.localStorage.setItem(cacheKey, JSON.stringify(entry));
-  } catch {
-    // Ignore storage quota or security errors
-  }
 }

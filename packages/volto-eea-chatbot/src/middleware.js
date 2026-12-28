@@ -1010,6 +1010,16 @@ async function handleQuestions(req, res) {
         generationArgs,
       });
     }
+    if (body.wait === false) {
+      // Answer without holding the request; the shared generation stores the set.
+      sharedPromise.catch((error) => {
+        console.error('Error in handleQuestions:', error);
+      });
+      res.status(200);
+      res.set('Content-Type', 'application/json');
+      res.send({ questions: [], pending: true });
+      return;
+    }
     const questions = await sharedPromise;
     sendQuestions(res, questions);
   } catch (error) {

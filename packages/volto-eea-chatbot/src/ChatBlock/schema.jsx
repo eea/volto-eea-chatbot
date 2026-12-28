@@ -1,7 +1,4 @@
-import {
-  DEFAULT_SEED_QUESTIONS_COUNT,
-  DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
-} from './utils/seedQuestions';
+import { DEFAULT_SEED_QUESTIONS_COUNT } from './utils/seedQuestions';
 import {
   normalizeAdditionalAssistants,
   parseAssistantId,
@@ -153,11 +150,7 @@ export function ChatBlockSchema({ assistants, data = {} }) {
           'height',
           'enableGeneratedSeedQuestions',
           ...(data.enableGeneratedSeedQuestions
-            ? [
-                'seedQuestionsTopics',
-                'seedQuestionsCount',
-                'seedQuestionsCacheMinutes',
-              ]
+            ? ['seedQuestionsTopics', 'seedQuestionsCount']
             : []),
           'enableStarterPrompts',
           ...(data.enableStarterPrompts ? ['starterPrompts'] : []),
@@ -465,13 +458,6 @@ range is from 0 to 100`,
         description: 'Total number of seed questions to generate (e.g. 4).',
         type: 'number',
         default: DEFAULT_SEED_QUESTIONS_COUNT,
-      },
-      seedQuestionsCacheMinutes: {
-        title: 'Cache duration (minutes)',
-        description:
-          'How long to cache generated seed questions in minutes (e.g. 10 for 10 minutes, 1440 for 24 hours).',
-        type: 'number',
-        default: DEFAULT_SEED_QUESTIONS_CACHE_MINUTES,
       },
       enableStarterPrompts: {
         title: 'Enable custom starter prompts',

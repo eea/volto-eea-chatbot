@@ -68,7 +68,7 @@ describe('ChatBlockSchema', () => {
     expect(fields).toContain('enableGeneratedSeedQuestions');
     expect(fields).toContain('seedQuestionsTopics');
     expect(fields).toContain('seedQuestionsCount');
-    expect(fields).toContain('seedQuestionsCacheMinutes');
+    expect(fields).not.toContain('seedQuestionsCacheMinutes');
     expect(fields).toContain('enableStarterPrompts');
     expect(fields).toContain('starterPrompts');
     expect(fields).not.toContain('showAssistantPrompts');
@@ -109,7 +109,6 @@ describe('ChatBlockSchema', () => {
     const fields = schema.fieldsets[0].fields;
     expect(fields).toContain('seedQuestionsTopics');
     expect(fields).toContain('seedQuestionsCount');
-    expect(fields).toContain('seedQuestionsCacheMinutes');
     expect(fields).toContain('enableStarterPrompts');
     expect(fields).not.toContain('starterPrompts');
     expect(fields).not.toContain('showAssistantPrompts');
@@ -130,15 +129,26 @@ describe('ChatBlockSchema', () => {
     expect(fields.indexOf('seedQuestionsCount')).toBe(
       fields.indexOf('seedQuestionsTopics') + 1,
     );
-    expect(fields.indexOf('seedQuestionsCacheMinutes')).toBe(
-      fields.indexOf('seedQuestionsCount') + 1,
-    );
     expect(fields.indexOf('enableStarterPrompts')).toBe(
-      fields.indexOf('seedQuestionsCacheMinutes') + 1,
+      fields.indexOf('seedQuestionsCount') + 1,
     );
     expect(fields.indexOf('starterPrompts')).toBe(
       fields.indexOf('enableStarterPrompts') + 1,
     );
+  });
+
+  it('does not expose the removed browser cache duration field', () => {
+    const schema = ChatBlockSchema({
+      assistants: mockAssistants,
+      data: {
+        enableGeneratedSeedQuestions: true,
+        seedQuestionsCacheMinutes: 60,
+      },
+    });
+    expect(schema.fieldsets[0].fields).not.toContain(
+      'seedQuestionsCacheMinutes',
+    );
+    expect(schema.properties.seedQuestionsCacheMinutes).toBeUndefined();
   });
 
   it('keeps the field order unchanged around starter prompts when generation is off', () => {

@@ -35,8 +35,34 @@ describe('AssistantSelector', () => {
 
   it('shows the active assistant name in the trigger', () => {
     renderSelector();
+    const trigger = screen.getByRole('button', {
+      name: 'Change assistant: Default Assistant',
+    });
+    expect(trigger).toBeInTheDocument();
+    expect(trigger).toHaveAttribute('title', 'Default Assistant');
+  });
+
+  it('keeps a long assistant name intact in the accessible name, title, and menu', () => {
+    const longName =
+      'European Environment Agency Biodiversity and Ecosystems Assistant';
+    renderSelector({
+      options: [
+        { id: '1', name: longName },
+        { id: '2', name: 'Climate Coach' },
+      ],
+      activeId: '1',
+    });
+
+    const trigger = screen.getByRole('button', {
+      name: `Change assistant: ${longName}`,
+    });
+    expect(trigger).toHaveAttribute('title', longName);
+    expect(trigger).toHaveTextContent(longName);
+
+    fireEvent.click(trigger);
+
     expect(
-      screen.getByRole('button', { name: /Change assistant/ }),
+      screen.getByRole('menuitemradio', { name: longName }),
     ).toBeInTheDocument();
   });
 

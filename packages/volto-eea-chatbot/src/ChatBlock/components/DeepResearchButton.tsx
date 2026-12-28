@@ -55,7 +55,7 @@ const DeepResearchButton: React.FC<DeepResearchButtonProps> = ({
         alwaysOn ? ' always-on' : ''
       }`}
     >
-      <span className="deep-research-icon">
+      <span className="deep-research-icon" aria-hidden="true">
         <SVGIcon name={HourglassIcon} size={15} />
       </span>
       <span className="deep-research-label">

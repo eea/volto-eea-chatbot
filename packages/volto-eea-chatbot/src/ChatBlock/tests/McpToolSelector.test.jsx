@@ -48,9 +48,44 @@ describe('McpToolSelector', () => {
       />,
     );
 
-    const trigger = screen.getByRole('button', { name: /Tools/i });
+    const trigger = screen.getByRole('button', { name: 'Tools (1)' });
     expect(trigger).toBeInTheDocument();
     expect(trigger).toHaveTextContent('Tools (1)');
+    expect(trigger).toHaveAttribute('title', 'Tools (1)');
+  });
+
+  it('shows the enabled tool count in a decorative badge without duplicating the accessible name', () => {
+    const { container } = renderWithIntl(
+      <McpToolSelector
+        availableTools={tools}
+        selectedToolIds={[1, 10]}
+        onToggleTool={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Tools (2)' });
+    expect(trigger).toHaveAttribute('title', 'Tools (2)');
+
+    const badge = container.querySelector('.tool-trigger-badge');
+    expect(badge).toBeInTheDocument();
+    expect(badge).toHaveTextContent('2');
+    expect(badge).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('keeps the zero count in the accessible name and omits the badge when no tools are enabled', () => {
+    const { container } = renderWithIntl(
+      <McpToolSelector
+        availableTools={tools}
+        selectedToolIds={[]}
+        onToggleTool={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Tools (0)' });
+    expect(trigger).toHaveAttribute('title', 'Tools (0)');
+    expect(
+      container.querySelector('.tool-trigger-badge'),
+    ).not.toBeInTheDocument();
   });
 
   it('opens menu when trigger button is clicked and shows MCP badge', () => {

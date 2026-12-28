@@ -17,6 +17,10 @@ const messages = defineMessages({
     id: 'Internal Search is always active',
     defaultMessage: 'Internal Search is always active',
   },
+  toolsTrigger: {
+    id: 'Tools ({count})',
+    defaultMessage: 'Tools ({count})',
+  },
 });
 
 export default function McpToolSelector({
@@ -62,6 +66,9 @@ export default function McpToolSelector({
   const selectedCount = selectedToolIds.filter((id) =>
     availableTools.some((t) => t.id === id),
   ).length;
+  const triggerLabel = intl.formatMessage(messages.toolsTrigger, {
+    count: selectedCount,
+  });
 
   return (
     <div
@@ -73,6 +80,7 @@ export default function McpToolSelector({
         className="mcp-tool-trigger"
         aria-haspopup="true"
         aria-expanded={isOpen}
+        title={triggerLabel}
         disabled={disabled}
         onClick={() => setIsOpen((prev) => !prev)}
       >
@@ -81,11 +89,15 @@ export default function McpToolSelector({
         </span>
         <span className="tool-trigger-label">
           <FormattedMessage
-            id="Tools ({count})"
-            defaultMessage="Tools ({count})"
+            {...messages.toolsTrigger}
             values={{ count: selectedCount }}
           />
         </span>
+        {selectedCount > 0 && (
+          <span className="tool-trigger-badge" aria-hidden="true">
+            {selectedCount}
+          </span>
+        )}
         <span
           className={`tool-trigger-chevron ${isOpen ? 'expanded' : ''}`}
           aria-hidden="true"

@@ -19,6 +19,7 @@ describe('DeepResearchButton', () => {
     expect(button).toBeInTheDocument();
     expect(button).not.toHaveClass('active');
     expect(button).toHaveAttribute('aria-checked', 'false');
+    expect(button).toHaveAttribute('title', 'Deep research');
   });
 
   it('renders correctly in active state', () => {
@@ -28,6 +29,21 @@ describe('DeepResearchButton', () => {
     expect(button).toBeInTheDocument();
     expect(button).toHaveClass('active');
     expect(button).toHaveAttribute('aria-checked', 'true');
+    expect(button).toHaveAttribute('title', 'Deep research');
+  });
+
+  it('keeps the label text in the DOM and marks the icon decorative', () => {
+    const { container } = renderWithIntl(
+      <DeepResearchButton enabled={false} onToggle={vi.fn()} />,
+    );
+
+    expect(container.querySelector('.deep-research-label')).toHaveTextContent(
+      'Deep research',
+    );
+    expect(container.querySelector('.deep-research-icon')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    );
   });
 
   it('triggers onToggle callback on click', () => {
@@ -54,6 +70,8 @@ describe('DeepResearchButton', () => {
     const button = screen.getByRole('switch', { name: 'Deep research on' });
     expect(button).toBeInTheDocument();
     expect(button).toHaveClass('always-on');
+    expect(button).toHaveAttribute('aria-checked', 'true');
+    expect(button).toHaveAttribute('title', 'Deep research on');
     expect(screen.getByText('Deep research on')).toBeInTheDocument();
 
     fireEvent.click(button);

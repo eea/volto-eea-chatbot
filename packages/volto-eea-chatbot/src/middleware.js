@@ -64,6 +64,13 @@ function isPathAllowed(strippedPath, method, allowedPaths) {
   );
 }
 
+function isSharingDisabled() {
+  const value = String(process.env.ONYX_ENABLE_SHARE ?? '')
+    .trim()
+    .toLowerCase();
+  return value === 'false' || value === '0';
+}
+
 let cached_auth_cookie = null;
 let last_fetched = null;
 let maxAge;
@@ -1091,6 +1098,22 @@ export default async function middleware(req, res, next) {
     res.statusCode = 404;
     res.statusMessage = 'Not Found';
     res.send({ error: 'Not Found' });
+    return;
+  }
+
+  // Sharing is on by default; a deployment turns it off with
+  // ONYX_ENABLE_SHARE=false (or 0). Read per request so a restart picks up a
+  // changed value, and refuse before any credential check or Onyx contact so
+  // nothing upstream runs (no login, no fetch) while existing shared links
+  // stay readable.
+  if (
+    req.method === 'POST' &&
+    cleanPath.startsWith('/chat/share-chat-session/') &&
+    isSharingDisabled()
+  ) {
+    res.statusCode = 403;
+    res.set('Content-Type', 'application/json');
+    res.send({ error: 'Sharing is disabled' });
     return;
   }
 

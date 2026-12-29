@@ -309,6 +309,158 @@ describe('UserActionsToolbar', () => {
     ).toBeInTheDocument();
   });
 
+  it('tells the visitor sharing is unavailable on 403 without copying or tracking', async () => {
+    shareChatSession.mockResolvedValueOnce({
+      ok: false,
+      partial: false,
+      unavailable: true,
+    });
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+    const hrefBefore = window.location.href;
+
+    renderWithRTL({
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-403',
+      enableShare: true,
+      enableMatomoTracking: true,
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /share conversation/i }),
+    );
+
+    const notice = await screen.findByRole('status');
+    expect(notice).toHaveTextContent('Sharing is not available on this site.');
+    expect(notice).toHaveClass('share-partial-notice');
+    expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+    expect(trackEvent).not.toHaveBeenCalled();
+    expect(replaceStateSpy).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(hrefBefore);
+    replaceStateSpy.mockRestore();
+  });
+
+  it('clears the sharing-unavailable notice when the conversation changes', async () => {
+    shareChatSession.mockResolvedValueOnce({
+      ok: false,
+      partial: false,
+      unavailable: true,
+    });
+
+    const props = {
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-403',
+      enableShare: true,
+    };
+    const { rerender } = renderWithRTL(props);
+    fireEvent.click(
+      screen.getByRole('button', { name: /share conversation/i }),
+    );
+    expect(
+      await screen.findByText('Sharing is not available on this site.'),
+    ).toBeInTheDocument();
+
+    rerender(
+      <Provider store={store}>
+        <MemoryRouter>
+          <UserActionsToolbar {...props} chatSessionId="session-uuid-next" />
+        </MemoryRouter>
+      </Provider>,
+    );
+
+    expect(
+      screen.queryByText('Sharing is not available on this site.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps other share failures silent', async () => {
+    shareChatSession.mockResolvedValueOnce({ ok: false, partial: false });
+
+    renderWithRTL({
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-500',
+      enableShare: true,
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /share conversation/i }),
+    );
+    await waitFor(() => expect(shareChatSession).toHaveBeenCalled());
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['success', { ok: true, partial: false }],
+    ['403', { ok: false, partial: false, unavailable: true }],
+  ])(
+    'ignores a share result that arrives after the conversation changed (%s)',
+    async (_label, result) => {
+      let resolveShare;
+      shareChatSession.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveShare = resolve;
+        }),
+      );
+      const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+      const props = {
+        message: { messageId: 1, message: 'Test message' },
+        chatSessionId: 'session-uuid-old',
+        enableShare: true,
+        enableMatomoTracking: true,
+      };
+      const { rerender } = renderWithRTL(props);
+      fireEvent.click(
+        screen.getByRole('button', { name: /share conversation/i }),
+      );
+
+      rerender(
+        <Provider store={store}>
+          <MemoryRouter>
+            <UserActionsToolbar {...props} chatSessionId="session-uuid-new" />
+          </MemoryRouter>
+        </Provider>,
+      );
+
+      await act(async () => resolveShare(result));
+
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+      expect(trackEvent).not.toHaveBeenCalled();
+      expect(replaceStateSpy).not.toHaveBeenCalled();
+      replaceStateSpy.mockRestore();
+    },
+  );
+
+  it('clears the sharing-unavailable notice after a later successful share on the same toolbar', async () => {
+    shareChatSession
+      .mockResolvedValueOnce({ ok: false, partial: false, unavailable: true })
+      .mockResolvedValueOnce({ ok: true, partial: false });
+
+    renderWithRTL({
+      message: { messageId: 1, message: 'Test message' },
+      chatSessionId: 'session-uuid-retry',
+      enableShare: true,
+    });
+
+    const shareButton = screen.getByRole('button', {
+      name: /share conversation/i,
+    });
+    fireEvent.click(shareButton);
+    expect(
+      await screen.findByText('Sharing is not available on this site.'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(shareButton);
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        expect.stringContaining('?chat=session-uuid-retry'),
+      ),
+    );
+    expect(
+      screen.queryByText('Sharing is not available on this site.'),
+    ).not.toBeInTheDocument();
+  });
+
   it('renders Share button when chatSessionId is provided and copies link on click', async () => {
     const props = {
       message: { messageId: 1, message: 'Test message' },

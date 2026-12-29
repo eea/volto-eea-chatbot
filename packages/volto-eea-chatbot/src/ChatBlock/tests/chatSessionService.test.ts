@@ -229,6 +229,17 @@ describe('chatSessionService', () => {
       expect(result).toEqual({ ok: false, partial: false });
     });
 
+    it('reports sharing unavailable when the server answers 403', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: 'Sharing is disabled' }),
+      });
+
+      const result = await shareChatSession('uuid-disabled', mockFetch as any);
+      expect(result).toEqual({ ok: false, partial: false, unavailable: true });
+    });
+
     it('reports failure on network error', async () => {
       const mockFetch = vi.fn().mockRejectedValue(new Error('Network error'));
       const result = await shareChatSession('uuid-err', mockFetch as any);

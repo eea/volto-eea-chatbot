@@ -1,4 +1,5 @@
 // Mock superagent
+import * as superagent from 'superagent';
 import middleware, { isPathAllowed, ALLOWED_PROXY_PATHS } from './middleware';
 import {
   buildSeedQuestionsCacheKey,
@@ -7,15 +8,16 @@ import {
 
 const realSetTimeout = setTimeout;
 
-vi.mock('superagent', () => ({
-  post: vi.fn().mockReturnValue({
+vi.mock('superagent', () => {
+  const post = vi.fn().mockReturnValue({
     type: vi.fn().mockReturnValue({
       send: vi.fn().mockResolvedValue({
         headers: { 'set-cookie': ['session=abc; Max-Age=3600'] },
       }),
     }),
-  }),
-}));
+  });
+  return { default: { post }, post };
+});
 
 // Mock node-fetch - use require() to get the mock reference in tests
 vi.mock('node-fetch', () => {
@@ -60,6 +62,7 @@ describe('src/middleware', () => {
     vi.useFakeTimers();
     resetSeedQuestionsCache();
     process.env = { ...originalEnv };
+    delete process.env.ONYX_ENABLE_SHARE;
     nodeFetch = (await import('node-fetch')).default;
     nodeFetch.mockReset();
     nodeFetch.mockResolvedValue({
@@ -98,6 +101,14 @@ describe('src/middleware', () => {
     process.env = originalEnv;
     vi.restoreAllMocks();
   });
+
+  const setShareSwitch = (value) => {
+    if (value === undefined) {
+      delete process.env.ONYX_ENABLE_SHARE;
+    } else {
+      process.env.ONYX_ENABLE_SHARE = value;
+    }
+  };
 
   it('returns error when ONYX_API_KEY is missing', async () => {
     delete process.env.ONYX_API_KEY;
@@ -960,6 +971,240 @@ describe('src/middleware', () => {
     expect(res.statusCode).toBe(404);
     expect(res.send).toHaveBeenCalledWith({ error: 'Not Found' });
     expect(nodeFetch).not.toHaveBeenCalled();
+  });
+
+  describe('share server switch (ONYX_ENABLE_SHARE)', () => {
+    const sessionId = '46277749-db60-44f2-9de1-c5dca2eb68fa';
+    const disabledBody = { error: 'Sharing is disabled' };
+
+    const expectRefused = (status = 403, body = disabledBody) => {
+      expect(res.statusCode).toBe(status);
+      expect(res.send).toHaveBeenCalledWith(body);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(superagent.default.post).not.toHaveBeenCalled();
+    };
+
+    const shareRequest = (prefix) => {
+      req.url = `/${prefix}/chat/share-chat-session/${sessionId}`;
+      req.method = 'POST';
+      req.body = undefined;
+    };
+
+    beforeEach(() => {
+      delete process.env.MOCK_LLM_FILE_PATH;
+      process.env.ONYX_URL = 'http://onyx.test';
+      superagent.post.mockClear();
+    });
+
+    const shareSucceeds = () => {
+      nodeFetch.mockImplementation(async (url, opts) => {
+        if (opts.method === 'PATCH') {
+          return { ok: true, status: 200 };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            chat_session_id: sessionId,
+            description: 'A conversation',
+            shared_status: 'private',
+            messages: [],
+          }),
+        };
+      });
+    };
+
+    it.each([
+      ['unset', undefined],
+      ['empty', ''],
+      ['true', 'true'],
+    ])(
+      'allows sharing via /_da when ONYX_ENABLE_SHARE is %s',
+      async (_label, value) => {
+        setShareSwitch(value);
+        process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+        shareRequest('_da');
+        shareSucceeds();
+
+        await middleware(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(nodeFetch).toHaveBeenCalled();
+        expect(res.send).toHaveBeenCalledWith(
+          JSON.stringify({
+            success: true,
+            chat_session_id: sessionId,
+            published: [sessionId],
+          }),
+        );
+      },
+    );
+
+    it.each([
+      [
+        'ONYX_ENABLE_SHARE is "false"',
+        'false',
+        `/_da/chat/share-chat-session/${sessionId}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'ONYX_ENABLE_SHARE is "FALSE"',
+        'FALSE',
+        `/_da/chat/share-chat-session/${sessionId}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'ONYX_ENABLE_SHARE is " false "',
+        ' false ',
+        `/_da/chat/share-chat-session/${sessionId}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'ONYX_ENABLE_SHARE is "0"',
+        '0',
+        `/_da/chat/share-chat-session/${sessionId}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'the URL has a query string',
+        'false',
+        `/_da/chat/share-chat-session/${sessionId}?x=1`,
+        403,
+        disabledBody,
+      ],
+      [
+        'the UUID is upper-case',
+        'false',
+        `/_da/chat/share-chat-session/${sessionId.toUpperCase()}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'the path contains a doubled prefix',
+        'false',
+        `/_da/chat/_da/share-chat-session/${sessionId}`,
+        404,
+        { error: 'Not Found' },
+      ],
+    ])(
+      'refuses sharing via /_da when %s',
+      async (_label, value, url, status, body) => {
+        setShareSwitch(value);
+        process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+        req.url = url;
+        req.method = 'POST';
+        req.body = undefined;
+
+        await middleware(req, res, next);
+
+        expectRefused(status, body);
+      },
+    );
+
+    it('refuses sharing via /_rq when sharing is disabled', async () => {
+      setShareSwitch('false');
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      shareRequest('_rq');
+
+      await middleware(req, res, next);
+
+      expectRefused();
+    });
+
+    it.each([
+      [
+        'with an API key',
+        () => {
+          process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+        },
+      ],
+      [
+        'with no API key',
+        () => {
+          delete process.env.ONYX_API_KEY;
+        },
+      ],
+    ])(
+      'refuses sharing before any credential check %s',
+      async (_label, configure) => {
+        setShareSwitch('false');
+        configure();
+        shareRequest('_da');
+
+        await middleware(req, res, next);
+
+        expectRefused();
+      },
+    );
+
+    it('reads ONYX_ENABLE_SHARE per request, not at module load', async () => {
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      shareRequest('_da');
+      shareSucceeds();
+      setShareSwitch(undefined);
+
+      await middleware(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(nodeFetch).toHaveBeenCalled();
+
+      res.send.mockClear();
+      nodeFetch.mockClear();
+      setShareSwitch('false');
+
+      await middleware(req, res, next);
+      expectRefused();
+
+      res.send.mockClear();
+      nodeFetch.mockClear();
+      setShareSwitch(undefined);
+
+      await middleware(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(nodeFetch).toHaveBeenCalled();
+    });
+
+    it('leaves other routes alone when sharing is disabled', async () => {
+      setShareSwitch('false');
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      req.url = '/_da/chat/send-message';
+      req.method = 'POST';
+      req.body = { message: 'hello' };
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch).toHaveBeenCalled();
+      expect(res.statusCode).not.toBe(403);
+    });
+
+    it('serves an already shared conversation when sharing is disabled', async () => {
+      setShareSwitch('false');
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      req.url = `/_da/chat/get-chat-session/${sessionId}`;
+      req.method = 'GET';
+      req.body = undefined;
+      nodeFetch.mockImplementation(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          chat_session_id: sessionId,
+          description: 'Shared conversation',
+          shared_status: 'public',
+          messages: [],
+        }),
+      }));
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(JSON.parse(res.send.mock.calls.at(-1)[0]).chat_session_id).toBe(
+        sessionId,
+      );
+    });
   });
 });
 

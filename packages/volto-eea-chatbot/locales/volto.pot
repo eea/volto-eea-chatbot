@@ -190,6 +190,11 @@ msgstr ""
 msgid "Share conversation"
 msgstr ""
 
+#. Default: "Sharing is not available on this site."
+#: ChatBlock/components/UserActionsToolbar
+msgid "Sharing is not available on this site."
+msgstr ""
+
 #. Default: "Some earlier messages could not be carried over"
 #: ChatBlock/chat/ChatWindow
 msgid "Some earlier messages could not be carried over"

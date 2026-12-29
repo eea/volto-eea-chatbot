@@ -1604,6 +1604,227 @@ describe('POST /_rq/questions', () => {
     });
   });
 
+  it.each([
+    ['query', { query: 'What is climate change?' }],
+    ['answer', { answer: 'It refers to long-term shifts in temperatures.' }],
+  ])(
+    'forwards the visitor address and search-only tool limit for related questions given a %s',
+    async (_label, extraBody) => {
+      req.headers = { 'x-forwarded-for': '203.0.113.9' };
+      req.ip = '198.51.100.7';
+      req.body = { assistantId: 24, ...extraBody };
+
+      const seen = [];
+      nodeFetch.mockImplementation((url, opts) => {
+        seen.push({ url, headers: opts.headers, body: opts.body });
+        if (url.includes('/api/persona/24')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ id: 24 }),
+          });
+        }
+        if (url.includes('/api/chat/create-chat-session')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ chat_session_id: 's24' }),
+          });
+        }
+        if (url.includes('/api/chat/send-chat-message')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () => Promise.resolve('1. First follow-up?\n2. Second?'),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+
+      await middleware(req, res, next);
+
+      expect(seen).toHaveLength(3);
+      for (const call of seen) {
+        expect(call.headers['X-Forwarded-For']).toBe('203.0.113.9');
+      }
+      const sendCall = seen.find((call) =>
+        call.url.includes('/api/chat/send-chat-message'),
+      );
+      expect(JSON.parse(sendCall.body).allowed_tool_ids).toEqual([1]);
+      expect(res.send).toHaveBeenCalledWith({
+        questions: ['First follow-up?', 'Second?'],
+      });
+    },
+  );
+
+  it('uses req.ip for the related-questions X-Forwarded-For when the header is absent', async () => {
+    req.headers = {};
+    req.ip = '198.51.100.7';
+    req.body = { assistantId: 24, query: 'What is climate change?' };
+
+    const seen = [];
+    nodeFetch.mockImplementation((url, opts) => {
+      seen.push({ url, headers: opts.headers, body: opts.body });
+      if (url.includes('/api/persona/24')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 24 }),
+        });
+      }
+      if (url.includes('/api/chat/create-chat-session')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ chat_session_id: 's24' }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => '1. A?\n2. B?',
+      });
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toHaveLength(3);
+    for (const call of seen) {
+      expect(call.headers['X-Forwarded-For']).toBe('198.51.100.7');
+    }
+  });
+
+  it('leaves X-Forwarded-For out of related-questions requests when there is no visitor address', async () => {
+    req.headers = {};
+    req.ip = undefined;
+    req.body = { assistantId: 24, query: 'What is climate change?' };
+
+    const seen = [];
+    nodeFetch.mockImplementation((url, opts) => {
+      seen.push({ url, headers: opts.headers, body: opts.body });
+      if (url.includes('/api/persona/24')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 24 }),
+        });
+      }
+      if (url.includes('/api/chat/create-chat-session')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ chat_session_id: 's24' }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => '1. A?\n2. B?',
+      });
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toHaveLength(3);
+    for (const call of seen) {
+      expect(call.headers).not.toHaveProperty('X-Forwarded-For');
+    }
+  });
+
+  it('forwards X-Forwarded-For but no tool restriction on the send-message fallback', async () => {
+    req.headers = { 'x-forwarded-for': '203.0.113.9' };
+    req.body = {
+      assistantId: 24,
+      query: 'What is climate change?',
+      answer: 'It shifts temperatures.',
+    };
+
+    const seen = [];
+    nodeFetch.mockImplementation((url, opts) => {
+      seen.push({ url, headers: opts.headers, body: opts.body });
+      if (url.includes('/api/persona/24')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 24 }),
+        });
+      }
+      if (url.includes('/api/chat/create-chat-session')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ chat_session_id: 's24' }),
+        });
+      }
+      if (url.includes('/api/chat/send-chat-message')) {
+        return Promise.resolve({ ok: false, status: 404 });
+      }
+      if (url.includes('/api/chat/send-message')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () => '1. A?\n2. B?',
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404 });
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toHaveLength(4);
+    for (const call of seen) {
+      expect(call.headers['X-Forwarded-For']).toBe('203.0.113.9');
+    }
+    const fallback = seen.find((call) =>
+      call.url.includes('/api/chat/send-message'),
+    );
+    expect(JSON.parse(fallback.body).allowed_tool_ids).toBeUndefined();
+  });
+
+  it('sends neither X-Forwarded-For nor allowed_tool_ids for seed questions', async () => {
+    req.headers = { 'x-forwarded-for': '203.0.113.9' };
+    req.ip = '198.51.100.7';
+    req.body = { assistantId: 24 };
+
+    const seen = [];
+    nodeFetch.mockImplementation((url, opts) => {
+      seen.push({ url, headers: opts.headers, body: opts.body });
+      if (url.includes('/api/persona/24')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 24 }),
+        });
+      }
+      if (url.includes('/api/chat/create-chat-session')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ chat_session_id: 's24' }),
+        });
+      }
+      if (url.includes('/api/chat/send-chat-message')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () => '1. A?\n2. B?',
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404 });
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toHaveLength(3);
+    for (const call of seen) {
+      expect(call.headers).not.toHaveProperty('X-Forwarded-For');
+    }
+    const sendCall = seen.find((call) =>
+      call.url.includes('/api/chat/send-chat-message'),
+    );
+    expect(JSON.parse(sendCall.body).allowed_tool_ids).toBeUndefined();
+  });
+
   it('returns empty questions when assistant does not exist on Onyx', async () => {
     req.body = { assistantId: 99 };
 

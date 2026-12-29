@@ -662,13 +662,20 @@ async function generateQuestions({
   count,
   persona,
   signal,
+  isRelatedQuestion = false,
+  forwardedFor,
 }) {
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+    ...(isRelatedQuestion && forwardedFor
+      ? { 'X-Forwarded-For': forwardedFor }
+      : {}),
+  };
+
   const checkRes = await fetch(`${onyxUrl}/api/persona/${numericAssistantId}`, {
     method: 'GET',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
+    headers,
     ...(signal ? { signal } : {}),
   });
 
@@ -684,10 +691,7 @@ async function generateQuestions({
 
   const sessionRes = await fetch(`${onyxUrl}/api/chat/create-chat-session`, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
+    headers,
     body: JSON.stringify({
       persona_id: numericAssistantId,
       description: query ? `Q: ${query}` : 'Seed questions',
@@ -719,10 +723,7 @@ async function generateQuestions({
   let sendUrl = `${onyxUrl}/api/chat/send-chat-message`;
   let sendRes = await fetch(sendUrl, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
+    headers,
     body: JSON.stringify({
       message: prompt,
       alternate_assistant_id: numericAssistantId,
@@ -732,6 +733,7 @@ async function generateQuestions({
       internal_search_filters: null,
       deep_research: false,
       stream: true,
+      ...(isRelatedQuestion ? { allowed_tool_ids: [1] } : {}),
     }),
     ...(signal ? { signal } : {}),
   });
@@ -740,10 +742,7 @@ async function generateQuestions({
     sendUrl = `${onyxUrl}/api/chat/send-message`;
     sendRes = await fetch(sendUrl, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
         message: prompt,
         alternate_assistant_id: numericAssistantId,
@@ -997,6 +996,10 @@ async function handleQuestions(req, res) {
   try {
     const query = body.query || queryParams.query;
     const answer = body.answer || queryParams.answer;
+    const isRelatedQuestion = Boolean(query || answer);
+    const forwardedFor = isRelatedQuestion
+      ? (req.headers || {})['x-forwarded-for'] || req.ip
+      : undefined;
     let rawTopics = body.topics;
     if (!rawTopics && queryParams.topics) {
       rawTopics = queryParams.topics
@@ -1037,6 +1040,8 @@ async function handleQuestions(req, res) {
       topics,
       count,
       persona,
+      isRelatedQuestion,
+      forwardedFor,
     };
 
     if (!cacheKey) {

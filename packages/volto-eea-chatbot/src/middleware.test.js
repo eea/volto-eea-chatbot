@@ -1206,6 +1206,116 @@ describe('src/middleware', () => {
       );
     });
   });
+
+  describe('upstream URL forwarding and special-handler selection', () => {
+    const sessionId = '46277749-db60-44f2-9de1-c5dca2eb68fa';
+
+    beforeEach(() => {
+      delete process.env.MOCK_LLM_FILE_PATH;
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      process.env.ONYX_URL = 'http://onyx.test';
+    });
+
+    it('forwards the chunk-info query to Onyx unchanged', async () => {
+      req.method = 'GET';
+      req.url = '/_da/document/chunk-info?document_id=doc-1&chunk_id=9';
+      req.body = null;
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch).toHaveBeenCalledTimes(1);
+      expect(nodeFetch.mock.calls[0][0]).toBe(
+        'http://onyx.test/api/document/chunk-info?document_id=doc-1&chunk_id=9',
+      );
+    });
+
+    it('forwards an encoded document id query unchanged', async () => {
+      req.method = 'GET';
+      req.url =
+        '/_da/document/chunk-info?document_id=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1&chunk_id=9';
+      req.body = null;
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch.mock.calls[0][0]).toBe(
+        'http://onyx.test/api/document/chunk-info?document_id=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1&chunk_id=9',
+      );
+    });
+
+    it('forwards the persona query to Onyx unchanged', async () => {
+      req.method = 'GET';
+      req.url = '/_da/persona?include_deleted=false';
+      req.body = null;
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch.mock.calls[0][0]).toBe(
+        'http://onyx.test/api/persona?include_deleted=false',
+      );
+    });
+
+    it('forces only is_shared=true on get-chat-session even when the visitor sends parameters', async () => {
+      req.method = 'GET';
+      req.url = `/_da/chat/get-chat-session/${sessionId}?is_shared=false`;
+      req.body = null;
+
+      nodeFetch.mockResolvedValue({
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          chat_session_id: sessionId,
+          description: 'Shared conversation',
+          shared_status: 'public',
+          messages: [],
+        }),
+      });
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch.mock.calls[0][0]).toBe(
+        `http://onyx.test/api/chat/get-chat-session/${sessionId}?is_shared=true`,
+      );
+    });
+
+    it.each(
+      [
+        [
+          'persona',
+          (id) => `/_da/persona?x=/chat/share-chat-session/${id}`,
+          (id) =>
+            `http://onyx.test/api/persona?x=/chat/share-chat-session/${id}`,
+        ],
+        [
+          'chunk-info',
+          (id) =>
+            `/_da/document/chunk-info?document_id=doc-1&chunk_id=9&x=/chat/share-chat-session/${id}`,
+          (id) =>
+            `http://onyx.test/api/document/chunk-info?document_id=doc-1&chunk_id=9&x=/chat/share-chat-session/${id}`,
+        ],
+      ].flatMap(([route, requestUrl, upstreamUrl]) => [
+        [route, 'unset', undefined, requestUrl, upstreamUrl],
+        [route, 'false', 'false', requestUrl, upstreamUrl],
+      ]),
+    )(
+      'treats a query mentioning share-chat-session on %s as an ordinary request when ONYX_ENABLE_SHARE is %s',
+      async (_route, _label, switchValue, requestUrl, upstreamUrl) => {
+        setShareSwitch(switchValue);
+        req.method = 'GET';
+        req.url = requestUrl(sessionId);
+        req.body = null;
+
+        await middleware(req, res, next);
+
+        expect(nodeFetch).toHaveBeenCalledTimes(1);
+        expect(nodeFetch.mock.calls[0][0]).toBe(upstreamUrl(sessionId));
+        expect(nodeFetch.mock.calls[0][1].method).toBe('GET');
+        expect(
+          nodeFetch.mock.calls.some((call) => call[1]?.method === 'PATCH'),
+        ).toBe(false);
+        expect(res.status).toHaveBeenCalledWith(200);
+      },
+    );
+  });
 });
 
 describe('isPathAllowed', () => {

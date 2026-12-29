@@ -80,6 +80,9 @@ const SESSION_UUID_PATTERN =
 const PARENT_SESSION_TAG_REGEX = new RegExp(
   `\\[parent:(${SESSION_UUID_PATTERN})\\]\\s*$`,
 );
+const SHARE_SESSION_PATH_PATTERN = new RegExp(
+  `^/chat/share-chat-session/(${SESSION_UUID_PATTERN})$`,
+);
 const MAX_ANCESTOR_DEPTH = 10;
 
 function stripParentTag(description) {
@@ -368,7 +371,7 @@ function mock_send_message(res, is_related_question) {
 async function send_onyx_request(
   req,
   res,
-  { username, password, api_key, url, is_related_question },
+  { username, password, api_key, url, pathname, is_related_question },
 ) {
   const forwardedFor = req.headers['x-forwarded-for'] || req.ip;
   let headers = {};
@@ -437,10 +440,10 @@ async function send_onyx_request(
 
   // Intercept share-chat-session: publish the whole chain, oldest ancestor first,
   // so a shared link shows what the visitor saw rather than only its last turn.
-  if (url.includes('/chat/share-chat-session/')) {
-    const sessionMatch = url.match(
-      /\/chat\/share-chat-session\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/,
-    );
+  // Match the pathname only, never query text, so other routes carrying a
+  // share-looking parameter stay ordinary requests.
+  if (pathname.startsWith('/chat/share-chat-session/')) {
+    const sessionMatch = SHARE_SESSION_PATH_PATTERN.exec(pathname);
     const chatSessionId = sessionMatch ? sessionMatch[1] : null;
 
     if (!chatSessionId) {
@@ -508,7 +511,7 @@ async function send_onyx_request(
 
   // Intercept get-chat-session to enforce public shared_status, stitch the public
   // ancestor chain and label each message with the session that owns it.
-  if (url.includes('/chat/get-chat-session/')) {
+  if (pathname.startsWith('/chat/get-chat-session/')) {
     try {
       log(`Fetching ${url}`);
       const response = await fetch(url, options);
@@ -1117,11 +1120,11 @@ export default async function middleware(req, res, next) {
     return;
   }
 
-  let reqUrl = `${process.env.ONYX_URL || ''}/api${cleanPath}`;
+  let reqUrl = `${process.env.ONYX_URL || ''}/api${path}`;
 
   // For shared sessions, always enforce is_shared=true upstream so Onyx only returns public sessions
   if (cleanPath.startsWith('/chat/get-chat-session/')) {
-    reqUrl = `${reqUrl}?is_shared=true`;
+    reqUrl = `${process.env.ONYX_URL || ''}/api${cleanPath}?is_shared=true`;
   }
 
   const api_key = process.env.ONYX_API_KEY; //betterleaks:allow
@@ -1135,6 +1138,7 @@ export default async function middleware(req, res, next) {
   try {
     await send_onyx_request(req, res, {
       url: reqUrl,
+      pathname: cleanPath,
       api_key: api_key, //betterleaks:allow
       is_related_question,
     });

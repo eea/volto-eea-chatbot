@@ -274,6 +274,62 @@ describe('AIMessage', () => {
     expect(stopBtns.length).toBe(0);
   });
 
+  it('forwards enableReadAloud to UserActionsToolbar when finished and hides toolbar while streaming', () => {
+    const findToolbarNodes = (component) =>
+      component.root.findAll(
+        (node) =>
+          typeof node.type === 'function' &&
+          node.type !== AIMessage &&
+          node.props &&
+          Object.prototype.hasOwnProperty.call(node.props, 'allMessages') &&
+          Object.prototype.hasOwnProperty.call(node.props, 'enableShare'),
+      );
+
+    const finishedEnabled = renderComponent({
+      message: {
+        messageId: 10,
+        message: 'Finished answer.',
+        type: 'assistant',
+      },
+      isLoading: false,
+      isLastMessage: true,
+      enableReadAloud: true,
+    });
+    const enabledToolbars = findToolbarNodes(finishedEnabled);
+    expect(enabledToolbars.length).toBeGreaterThan(0);
+    expect(
+      enabledToolbars.every((node) => node.props.enableReadAloud === true),
+    ).toBe(true);
+
+    const finishedDisabled = renderComponent({
+      message: {
+        messageId: 12,
+        message: 'Finished answer disabled.',
+        type: 'assistant',
+      },
+      isLoading: false,
+      isLastMessage: true,
+      enableReadAloud: false,
+    });
+    const disabledToolbars = findToolbarNodes(finishedDisabled);
+    expect(disabledToolbars.length).toBeGreaterThan(0);
+    expect(
+      disabledToolbars.every((node) => node.props.enableReadAloud === false),
+    ).toBe(true);
+
+    const streaming = renderComponent({
+      message: {
+        messageId: 11,
+        message: 'Still streaming...',
+        type: 'assistant',
+      },
+      isLoading: true,
+      isLastMessage: true,
+      enableReadAloud: true,
+    });
+    expect(findToolbarNodes(streaming)).toHaveLength(0);
+  });
+
   describe('getContextSources', () => {
     const mockMessage = {
       toolCalls: [
@@ -335,6 +391,65 @@ describe('AIMessage', () => {
     it('flags sources built from blurbs as snippets', () => {
       const result = getContextSources(mockMessage, mockCitedSources);
       expect(result[0].halloumiSource.kind).toBe('snippet');
+    });
+  });
+
+  describe('user actions while a new query streams', () => {
+    const previousAnswer = {
+      messageId: 1,
+      nodeId: 1,
+      message: 'Previous answer',
+      type: 'assistant',
+    };
+
+    const flush = async () => {
+      await act(async () => {});
+    };
+
+    // The toolbar is `loadable`-wrapped, which yields a wrapper + inner node and
+    // renders null in this environment. Assert that the toolbar element is
+    // present at all (identified by props only it receives) rather than on the
+    // DOM it would produce.
+    const actionsOf = (component) =>
+      component.root.findAll(
+        (node) =>
+          typeof node.type === 'function' &&
+          node.props &&
+          Object.prototype.hasOwnProperty.call(node.props, 'allMessages') &&
+          Object.prototype.hasOwnProperty.call(node.props, 'enableShare'),
+      );
+
+    it('keeps actions on answers already rendered while another one streams', async () => {
+      const component = renderComponent({
+        message: previousAnswer,
+        isLoading: true,
+        isLastMessage: false,
+      });
+      await flush();
+
+      expect(actionsOf(component)).not.toHaveLength(0);
+    });
+
+    it('hides actions on the answer that is still being generated', async () => {
+      const component = renderComponent({
+        message: previousAnswer,
+        isLoading: true,
+        isLastMessage: true,
+      });
+      await flush();
+
+      expect(actionsOf(component)).toHaveLength(0);
+    });
+
+    it('shows actions once streaming finished', async () => {
+      const component = renderComponent({
+        message: previousAnswer,
+        isLoading: false,
+        isLastMessage: true,
+      });
+      await flush();
+
+      expect(actionsOf(component)).not.toHaveLength(0);
     });
   });
 

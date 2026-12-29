@@ -1,6 +1,6 @@
 {
   "name": "@eeacms/volto-eea-chatbot",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "@eeacms/volto-eea-chatbot: Volto add-on",
   "main": "src/index.js",
   "author": "European Environment Agency: IDM2 A-Team",
@@ -65,6 +65,7 @@
     "compromise": "14.14.5",
     "debug": "^4.3.4",
     "dequal": "^2.0.3",
+    "docx": "^9.1.0",
     "fast-json-patch": "3.1.1",
     "highlight.js": "11.10.0",
     "luxon": "3.5.0",

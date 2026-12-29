@@ -31,6 +31,7 @@ export interface SendMessageParams {
   forcedToolIds?: number[];
   retrieval_options?: any;
   onyxVersion?: '2' | '3';
+  additionalContext?: string | null;
 }
 
 export interface StreamResponse {
@@ -141,6 +142,7 @@ function buildPayloadV2(params: SendMessageParams): Record<string, unknown> {
     use_agentic_search: params.useAgentSearch ?? false,
     allowed_tool_ids: params.enabledToolIds,
     forced_tool_ids: params.forcedToolIds,
+    additional_context: params.additionalContext ?? null,
   };
 }
 
@@ -160,19 +162,19 @@ function buildPayloadV3(params: SendMessageParams): Record<string, unknown> {
       tags: params.filters?.tags ?? [],
     },
     deep_research: params.useAgentSearch ?? false,
-    allowed_tool_ids: params.enabledToolIds?.length
-      ? params.enabledToolIds
-      : [1],
+    allowed_tool_ids:
+      params.enabledToolIds !== undefined ? params.enabledToolIds : [1],
     forced_tool_id: params.forcedToolIds?.[0] ?? null,
-    llm_override: {
-      temperature: params.temperature ?? 0.5,
-      model_provider:
-        params.modelProvider || 'Inhouse LiteLLM provider oss 120b',
-      model_version: params.modelVersion || 'Inhouse-LLM/gpt-oss-120b',
-    },
-    llm_overrides: null,
+    llm_override:
+      params.temperature || params.modelVersion
+        ? {
+            temperature: params.temperature,
+            model_provider: params.modelProvider,
+            model_version: params.modelVersion,
+          }
+        : null,
     origin: 'webapp',
-    additional_context: null,
+    additional_context: params.additionalContext ?? null,
     alternate_assistant_id: params.alternateAssistantId ?? null,
     stream: true,
   };
@@ -331,10 +333,14 @@ export async function* sendMessage(
   const middleware = isRelatedQuestion ? '_rq' : '_da';
   const endpoint = onyxVersion === '3' ? 'send-chat-message' : 'send-message';
 
-  console.log(
-    `[sendMessage] Target URL: /${middleware}/chat/${endpoint} (v${onyxVersion})`,
-  );
-  console.log(`[sendMessage] Payload:`, payload);
+  if (process.env.NODE_ENV !== 'production') {
+    console.log(
+      `[sendMessage] Target URL: /${middleware}/chat/${endpoint} (v${onyxVersion})`,
+    );
+    // The payload carries the visitor's conversation, so it is never logged
+    // outside development.
+    console.log(`[sendMessage] Payload:`, payload);
+  }
 
   const sendMessageResponse = await fetch(`/${middleware}/chat/${endpoint}`, {
     method: 'POST',
@@ -364,7 +370,9 @@ export async function createChatSession(
 ): Promise<string> {
   const middleware = isRelatedQuestion ? '_rq' : '_da';
   const url = `/${middleware}/chat/create-chat-session`;
-  console.log(`[createChatSession] URL: ${url}`);
+  if (process.env.NODE_ENV !== 'production') {
+    console.log(`[createChatSession] URL: ${url}`);
+  }
 
   const response = await fetch(url, {
     method: 'POST',

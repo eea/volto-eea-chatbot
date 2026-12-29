@@ -1,4 +1,5 @@
 // Mock superagent
+import * as superagent from 'superagent';
 import middleware, { isPathAllowed, ALLOWED_PROXY_PATHS } from './middleware';
 import {
   buildSeedQuestionsCacheKey,
@@ -7,15 +8,16 @@ import {
 
 const realSetTimeout = setTimeout;
 
-vi.mock('superagent', () => ({
-  post: vi.fn().mockReturnValue({
+vi.mock('superagent', () => {
+  const post = vi.fn().mockReturnValue({
     type: vi.fn().mockReturnValue({
       send: vi.fn().mockResolvedValue({
         headers: { 'set-cookie': ['session=abc; Max-Age=3600'] },
       }),
     }),
-  }),
-}));
+  });
+  return { default: { post }, post };
+});
 
 // Mock node-fetch - use require() to get the mock reference in tests
 vi.mock('node-fetch', () => {
@@ -60,6 +62,7 @@ describe('src/middleware', () => {
     vi.useFakeTimers();
     resetSeedQuestionsCache();
     process.env = { ...originalEnv };
+    delete process.env.ONYX_ENABLE_SHARE;
     nodeFetch = (await import('node-fetch')).default;
     nodeFetch.mockReset();
     nodeFetch.mockResolvedValue({
@@ -98,6 +101,14 @@ describe('src/middleware', () => {
     process.env = originalEnv;
     vi.restoreAllMocks();
   });
+
+  const setShareSwitch = (value) => {
+    if (value === undefined) {
+      delete process.env.ONYX_ENABLE_SHARE;
+    } else {
+      process.env.ONYX_ENABLE_SHARE = value;
+    }
+  };
 
   it('returns error when ONYX_API_KEY is missing', async () => {
     delete process.env.ONYX_API_KEY;
@@ -961,6 +972,350 @@ describe('src/middleware', () => {
     expect(res.send).toHaveBeenCalledWith({ error: 'Not Found' });
     expect(nodeFetch).not.toHaveBeenCalled();
   });
+
+  describe('share server switch (ONYX_ENABLE_SHARE)', () => {
+    const sessionId = '46277749-db60-44f2-9de1-c5dca2eb68fa';
+    const disabledBody = { error: 'Sharing is disabled' };
+
+    const expectRefused = (status = 403, body = disabledBody) => {
+      expect(res.statusCode).toBe(status);
+      expect(res.send).toHaveBeenCalledWith(body);
+      expect(nodeFetch).not.toHaveBeenCalled();
+      expect(superagent.default.post).not.toHaveBeenCalled();
+    };
+
+    const shareRequest = (prefix) => {
+      req.url = `/${prefix}/chat/share-chat-session/${sessionId}`;
+      req.method = 'POST';
+      req.body = undefined;
+    };
+
+    beforeEach(() => {
+      delete process.env.MOCK_LLM_FILE_PATH;
+      process.env.ONYX_URL = 'http://onyx.test';
+      superagent.post.mockClear();
+    });
+
+    const shareSucceeds = () => {
+      nodeFetch.mockImplementation(async (url, opts) => {
+        if (opts.method === 'PATCH') {
+          return { ok: true, status: 200 };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            chat_session_id: sessionId,
+            description: 'A conversation',
+            shared_status: 'private',
+            messages: [],
+          }),
+        };
+      });
+    };
+
+    it.each([
+      ['unset', undefined],
+      ['empty', ''],
+      ['true', 'true'],
+    ])(
+      'allows sharing via /_da when ONYX_ENABLE_SHARE is %s',
+      async (_label, value) => {
+        setShareSwitch(value);
+        process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+        shareRequest('_da');
+        shareSucceeds();
+
+        await middleware(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(nodeFetch).toHaveBeenCalled();
+        expect(res.send).toHaveBeenCalledWith(
+          JSON.stringify({
+            success: true,
+            chat_session_id: sessionId,
+            published: [sessionId],
+          }),
+        );
+      },
+    );
+
+    it.each([
+      [
+        'ONYX_ENABLE_SHARE is "false"',
+        'false',
+        `/_da/chat/share-chat-session/${sessionId}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'ONYX_ENABLE_SHARE is "FALSE"',
+        'FALSE',
+        `/_da/chat/share-chat-session/${sessionId}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'ONYX_ENABLE_SHARE is " false "',
+        ' false ',
+        `/_da/chat/share-chat-session/${sessionId}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'ONYX_ENABLE_SHARE is "0"',
+        '0',
+        `/_da/chat/share-chat-session/${sessionId}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'the URL has a query string',
+        'false',
+        `/_da/chat/share-chat-session/${sessionId}?x=1`,
+        403,
+        disabledBody,
+      ],
+      [
+        'the UUID is upper-case',
+        'false',
+        `/_da/chat/share-chat-session/${sessionId.toUpperCase()}`,
+        403,
+        disabledBody,
+      ],
+      [
+        'the path contains a doubled prefix',
+        'false',
+        `/_da/chat/_da/share-chat-session/${sessionId}`,
+        404,
+        { error: 'Not Found' },
+      ],
+    ])(
+      'refuses sharing via /_da when %s',
+      async (_label, value, url, status, body) => {
+        setShareSwitch(value);
+        process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+        req.url = url;
+        req.method = 'POST';
+        req.body = undefined;
+
+        await middleware(req, res, next);
+
+        expectRefused(status, body);
+      },
+    );
+
+    it('refuses sharing via /_rq when sharing is disabled', async () => {
+      setShareSwitch('false');
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      shareRequest('_rq');
+
+      await middleware(req, res, next);
+
+      expectRefused();
+    });
+
+    it.each([
+      [
+        'with an API key',
+        () => {
+          process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+        },
+      ],
+      [
+        'with no API key',
+        () => {
+          delete process.env.ONYX_API_KEY;
+        },
+      ],
+    ])(
+      'refuses sharing before any credential check %s',
+      async (_label, configure) => {
+        setShareSwitch('false');
+        configure();
+        shareRequest('_da');
+
+        await middleware(req, res, next);
+
+        expectRefused();
+      },
+    );
+
+    it('reads ONYX_ENABLE_SHARE per request, not at module load', async () => {
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      shareRequest('_da');
+      shareSucceeds();
+      setShareSwitch(undefined);
+
+      await middleware(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(nodeFetch).toHaveBeenCalled();
+
+      res.send.mockClear();
+      nodeFetch.mockClear();
+      setShareSwitch('false');
+
+      await middleware(req, res, next);
+      expectRefused();
+
+      res.send.mockClear();
+      nodeFetch.mockClear();
+      setShareSwitch(undefined);
+
+      await middleware(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(nodeFetch).toHaveBeenCalled();
+    });
+
+    it('leaves other routes alone when sharing is disabled', async () => {
+      setShareSwitch('false');
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      req.url = '/_da/chat/send-message';
+      req.method = 'POST';
+      req.body = { message: 'hello' };
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch).toHaveBeenCalled();
+      expect(res.statusCode).not.toBe(403);
+    });
+
+    it('serves an already shared conversation when sharing is disabled', async () => {
+      setShareSwitch('false');
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      req.url = `/_da/chat/get-chat-session/${sessionId}`;
+      req.method = 'GET';
+      req.body = undefined;
+      nodeFetch.mockImplementation(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          chat_session_id: sessionId,
+          description: 'Shared conversation',
+          shared_status: 'public',
+          messages: [],
+        }),
+      }));
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(JSON.parse(res.send.mock.calls.at(-1)[0]).chat_session_id).toBe(
+        sessionId,
+      );
+    });
+  });
+
+  describe('upstream URL forwarding and special-handler selection', () => {
+    const sessionId = '46277749-db60-44f2-9de1-c5dca2eb68fa';
+
+    beforeEach(() => {
+      delete process.env.MOCK_LLM_FILE_PATH;
+      process.env.ONYX_API_KEY = 'test-key'; //betterleaks:allow
+      process.env.ONYX_URL = 'http://onyx.test';
+    });
+
+    it('forwards the chunk-info query to Onyx unchanged', async () => {
+      req.method = 'GET';
+      req.url = '/_da/document/chunk-info?document_id=doc-1&chunk_id=9';
+      req.body = null;
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch).toHaveBeenCalledTimes(1);
+      expect(nodeFetch.mock.calls[0][0]).toBe(
+        'http://onyx.test/api/document/chunk-info?document_id=doc-1&chunk_id=9',
+      );
+    });
+
+    it('forwards an encoded document id query unchanged', async () => {
+      req.method = 'GET';
+      req.url =
+        '/_da/document/chunk-info?document_id=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1&chunk_id=9';
+      req.body = null;
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch.mock.calls[0][0]).toBe(
+        'http://onyx.test/api/document/chunk-info?document_id=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1&chunk_id=9',
+      );
+    });
+
+    it('forwards the persona query to Onyx unchanged', async () => {
+      req.method = 'GET';
+      req.url = '/_da/persona?include_deleted=false';
+      req.body = null;
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch.mock.calls[0][0]).toBe(
+        'http://onyx.test/api/persona?include_deleted=false',
+      );
+    });
+
+    it('forces only is_shared=true on get-chat-session even when the visitor sends parameters', async () => {
+      req.method = 'GET';
+      req.url = `/_da/chat/get-chat-session/${sessionId}?is_shared=false`;
+      req.body = null;
+
+      nodeFetch.mockResolvedValue({
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({
+          chat_session_id: sessionId,
+          description: 'Shared conversation',
+          shared_status: 'public',
+          messages: [],
+        }),
+      });
+
+      await middleware(req, res, next);
+
+      expect(nodeFetch.mock.calls[0][0]).toBe(
+        `http://onyx.test/api/chat/get-chat-session/${sessionId}?is_shared=true`,
+      );
+    });
+
+    it.each(
+      [
+        [
+          'persona',
+          (id) => `/_da/persona?x=/chat/share-chat-session/${id}`,
+          (id) =>
+            `http://onyx.test/api/persona?x=/chat/share-chat-session/${id}`,
+        ],
+        [
+          'chunk-info',
+          (id) =>
+            `/_da/document/chunk-info?document_id=doc-1&chunk_id=9&x=/chat/share-chat-session/${id}`,
+          (id) =>
+            `http://onyx.test/api/document/chunk-info?document_id=doc-1&chunk_id=9&x=/chat/share-chat-session/${id}`,
+        ],
+      ].flatMap(([route, requestUrl, upstreamUrl]) => [
+        [route, 'unset', undefined, requestUrl, upstreamUrl],
+        [route, 'false', 'false', requestUrl, upstreamUrl],
+      ]),
+    )(
+      'treats a query mentioning share-chat-session on %s as an ordinary request when ONYX_ENABLE_SHARE is %s',
+      async (_route, _label, switchValue, requestUrl, upstreamUrl) => {
+        setShareSwitch(switchValue);
+        req.method = 'GET';
+        req.url = requestUrl(sessionId);
+        req.body = null;
+
+        await middleware(req, res, next);
+
+        expect(nodeFetch).toHaveBeenCalledTimes(1);
+        expect(nodeFetch.mock.calls[0][0]).toBe(upstreamUrl(sessionId));
+        expect(nodeFetch.mock.calls[0][1].method).toBe('GET');
+        expect(
+          nodeFetch.mock.calls.some((call) => call[1]?.method === 'PATCH'),
+        ).toBe(false);
+        expect(res.status).toHaveBeenCalledWith(200);
+      },
+    );
+  });
 });
 
 describe('isPathAllowed', () => {
@@ -1247,6 +1602,227 @@ describe('POST /_rq/questions', () => {
     expect(res.send).toHaveBeenCalledWith({
       questions: ['What are greenhouse gases?', 'How is Europe affected?'],
     });
+  });
+
+  it.each([
+    ['query', { query: 'What is climate change?' }],
+    ['answer', { answer: 'It refers to long-term shifts in temperatures.' }],
+  ])(
+    'forwards the visitor address and search-only tool limit for related questions given a %s',
+    async (_label, extraBody) => {
+      req.headers = { 'x-forwarded-for': '203.0.113.9' };
+      req.ip = '198.51.100.7';
+      req.body = { assistantId: 24, ...extraBody };
+
+      const seen = [];
+      nodeFetch.mockImplementation((url, opts) => {
+        seen.push({ url, headers: opts.headers, body: opts.body });
+        if (url.includes('/api/persona/24')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ id: 24 }),
+          });
+        }
+        if (url.includes('/api/chat/create-chat-session')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve({ chat_session_id: 's24' }),
+          });
+        }
+        if (url.includes('/api/chat/send-chat-message')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: () => Promise.resolve('1. First follow-up?\n2. Second?'),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+
+      await middleware(req, res, next);
+
+      expect(seen).toHaveLength(3);
+      for (const call of seen) {
+        expect(call.headers['X-Forwarded-For']).toBe('203.0.113.9');
+      }
+      const sendCall = seen.find((call) =>
+        call.url.includes('/api/chat/send-chat-message'),
+      );
+      expect(JSON.parse(sendCall.body).allowed_tool_ids).toEqual([1]);
+      expect(res.send).toHaveBeenCalledWith({
+        questions: ['First follow-up?', 'Second?'],
+      });
+    },
+  );
+
+  it('uses req.ip for the related-questions X-Forwarded-For when the header is absent', async () => {
+    req.headers = {};
+    req.ip = '198.51.100.7';
+    req.body = { assistantId: 24, query: 'What is climate change?' };
+
+    const seen = [];
+    nodeFetch.mockImplementation((url, opts) => {
+      seen.push({ url, headers: opts.headers, body: opts.body });
+      if (url.includes('/api/persona/24')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 24 }),
+        });
+      }
+      if (url.includes('/api/chat/create-chat-session')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ chat_session_id: 's24' }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => '1. A?\n2. B?',
+      });
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toHaveLength(3);
+    for (const call of seen) {
+      expect(call.headers['X-Forwarded-For']).toBe('198.51.100.7');
+    }
+  });
+
+  it('leaves X-Forwarded-For out of related-questions requests when there is no visitor address', async () => {
+    req.headers = {};
+    req.ip = undefined;
+    req.body = { assistantId: 24, query: 'What is climate change?' };
+
+    const seen = [];
+    nodeFetch.mockImplementation((url, opts) => {
+      seen.push({ url, headers: opts.headers, body: opts.body });
+      if (url.includes('/api/persona/24')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 24 }),
+        });
+      }
+      if (url.includes('/api/chat/create-chat-session')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ chat_session_id: 's24' }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => '1. A?\n2. B?',
+      });
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toHaveLength(3);
+    for (const call of seen) {
+      expect(call.headers).not.toHaveProperty('X-Forwarded-For');
+    }
+  });
+
+  it('forwards X-Forwarded-For but no tool restriction on the send-message fallback', async () => {
+    req.headers = { 'x-forwarded-for': '203.0.113.9' };
+    req.body = {
+      assistantId: 24,
+      query: 'What is climate change?',
+      answer: 'It shifts temperatures.',
+    };
+
+    const seen = [];
+    nodeFetch.mockImplementation((url, opts) => {
+      seen.push({ url, headers: opts.headers, body: opts.body });
+      if (url.includes('/api/persona/24')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 24 }),
+        });
+      }
+      if (url.includes('/api/chat/create-chat-session')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ chat_session_id: 's24' }),
+        });
+      }
+      if (url.includes('/api/chat/send-chat-message')) {
+        return Promise.resolve({ ok: false, status: 404 });
+      }
+      if (url.includes('/api/chat/send-message')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () => '1. A?\n2. B?',
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404 });
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toHaveLength(4);
+    for (const call of seen) {
+      expect(call.headers['X-Forwarded-For']).toBe('203.0.113.9');
+    }
+    const fallback = seen.find((call) =>
+      call.url.includes('/api/chat/send-message'),
+    );
+    expect(JSON.parse(fallback.body).allowed_tool_ids).toBeUndefined();
+  });
+
+  it('sends neither X-Forwarded-For nor allowed_tool_ids for seed questions', async () => {
+    req.headers = { 'x-forwarded-for': '203.0.113.9' };
+    req.ip = '198.51.100.7';
+    req.body = { assistantId: 24 };
+
+    const seen = [];
+    nodeFetch.mockImplementation((url, opts) => {
+      seen.push({ url, headers: opts.headers, body: opts.body });
+      if (url.includes('/api/persona/24')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 24 }),
+        });
+      }
+      if (url.includes('/api/chat/create-chat-session')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ chat_session_id: 's24' }),
+        });
+      }
+      if (url.includes('/api/chat/send-chat-message')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () => '1. A?\n2. B?',
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404 });
+    });
+
+    await middleware(req, res, next);
+
+    expect(seen).toHaveLength(3);
+    for (const call of seen) {
+      expect(call.headers).not.toHaveProperty('X-Forwarded-For');
+    }
+    const sendCall = seen.find((call) =>
+      call.url.includes('/api/chat/send-chat-message'),
+    );
+    expect(JSON.parse(sendCall.body).allowed_tool_ids).toBeUndefined();
   });
 
   it('returns empty questions when assistant does not exist on Onyx', async () => {

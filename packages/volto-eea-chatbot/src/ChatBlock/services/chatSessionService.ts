@@ -191,6 +191,8 @@ export function getShareableLink(
 export interface ShareResult {
   ok: boolean;
   partial: boolean;
+  /** The server refuses sharing on this site (403). */
+  unavailable?: boolean;
 }
 
 export async function shareChatSession(
@@ -206,6 +208,10 @@ export async function shareChatSession(
         'Content-Type': 'application/json',
       },
     });
+
+    if (response.status === 403) {
+      return { ok: false, partial: false, unavailable: true };
+    }
 
     if (!response.ok) {
       return { ok: false, partial: false };

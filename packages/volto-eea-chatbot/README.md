@@ -35,7 +35,7 @@ The **Volto Chatbot** block allows the integration of an AI-powered chatbot into
 | `qualityCheck`               | Show automated fact-checking of AI answers against source documents.                                                                                                                      | Dropdown | `Disabled`                     |
 | `onDemandInputToggle`        | Sets the default state of the fact-check AI toggle.                                                                                                                                       | Boolean  | `true`                         |
 | `enableDownload`             | Allow users to export and download conversations as Markdown, Word (DOCX), HTML, or PDF.                                                                                                  | Boolean  | `false`                        |
-| `enableShare`                | Allow users to share a conversation via a public link and continue it in a forked session.                                                                                                | Boolean  | `false`                        |
+| `enableShare`                | Allow users to share a conversation via a public link and continue it in a forked session. A server can turn sharing off with `ONYX_ENABLE_SHARE=false`.                                                   | Boolean  | `false`                        |
 | `enableSpeechInput`          | Allow visitors to dictate into the message box using on-device browser speech recognition (only shown where the browser supports it).                                                     | Boolean  | `false`                        |
 | `enableReadAloud`            | Allow visitors to listen to finished assistant answers using the browser's on-device speech synthesis voices (only shown when local voices are available). Chrome and Edge may download a small on-device language detection model. | Boolean  | `false`                        |
 | `enableToolSelection`        | Allow users to enable or disable tools and MCP connectors from the chat UI.                                                                                                               | Boolean  | `false`                        |
@@ -242,6 +242,14 @@ This document lists the environment variables used in the Volto Chatbot project.
 
 - `ONYX_API_KEY`
   The API key for authenticating with the Onyx service. This is the recommended authentication method.
+
+- `ONYX_ENABLE_SHARE`
+  Sharing is on by default: the frontend server publishes conversations through
+  `_da`/`_rq` `POST .../chat/share-chat-session/<uuid>`. Set it to `false` (or
+  `0`) to refuse new shares with status `403` and `{"error":"Sharing is disabled"}`
+  before contacting Onyx. Links already shared stay readable. Changing it needs
+  a restart of the frontend server.
+  Default: on.
 
 - `ONYX_SEED_QUESTIONS_CACHE_MINUTES`
   Lifetime in minutes for the server-side in-memory cache of generated seed

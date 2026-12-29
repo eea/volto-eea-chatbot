@@ -62,7 +62,10 @@ const UserActionsToolbar = ({
   const [isShared, setIsShared] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
   const [sharePartial, setSharePartial] = useState(false);
+  const [shareUnavailable, setShareUnavailable] = useState(false);
   const shareTimeoutRef = useRef(null);
+  const chatSessionIdRef = useRef(chatSessionId);
+  chatSessionIdRef.current = chatSessionId;
   const trackingEnabled = useRef(enableMatomoTracking);
   trackingEnabled.current = enableMatomoTracking;
   const intl = useIntl();
@@ -71,6 +74,7 @@ const UserActionsToolbar = ({
     // This toolbar is reused as messages arrive and sessions change; a share
     // performed for one conversation must not describe another.
     setSharePartial(false);
+    setShareUnavailable(false);
     setIsShared(false);
   }, [chatSessionId]);
 
@@ -86,15 +90,22 @@ const UserActionsToolbar = ({
     if (!chatSessionId || isSharing) return;
 
     if (!isShared) {
+      const shareSessionId = chatSessionId;
       setIsSharing(true);
       try {
-        const result = await shareChatSession(chatSessionId);
+        const result = await shareChatSession(shareSessionId);
+        if (chatSessionIdRef.current !== shareSessionId) {
+          setIsSharing(false);
+          return;
+        }
         if (!result.ok) {
           setIsSharing(false);
+          setShareUnavailable(Boolean(result.unavailable));
           return;
         }
         setIsShared(true);
         setSharePartial(result.partial);
+        setShareUnavailable(false);
       } catch {
         setIsSharing(false);
         return;
@@ -219,6 +230,15 @@ const UserActionsToolbar = ({
             <FormattedMessage
               id="Some earlier messages could not be included in the shared link"
               defaultMessage="Some earlier messages could not be included in the shared link"
+            />
+          </span>
+        )}
+
+        {isLastAnswer && shareUnavailable && (
+          <span className="share-partial-notice" role="status">
+            <FormattedMessage
+              id="Sharing is not available on this site."
+              defaultMessage="Sharing is not available on this site."
             />
           </span>
         )}
